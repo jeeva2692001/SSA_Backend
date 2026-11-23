@@ -80,8 +80,18 @@ export class EquipmentRepository {
 
   async create(data: Partial<EquipmentModel>): Promise<EquipmentModel> {
     const repo = await this.getRepo();
-    const entity = repo.create(data);
-    return await repo.save(entity);
+    try {
+      const entity = repo.create(data);
+      return await repo.save(entity);
+    } catch (err: any) {
+      if (err.message?.includes('duplicate key') || err.message?.includes('unique constraint') || err.code === '23505') {
+        const freshCode = await this.getNextEquipmentCode();
+        data.equipmentCode = freshCode;
+        const retryEntity = repo.create(data);
+        return await repo.save(retryEntity);
+      }
+      throw err;
+    }
   }
 
   async update(idOrCode: string, data: Partial<EquipmentModel>): Promise<EquipmentModel | null> {
@@ -102,11 +112,29 @@ export class EquipmentRepository {
     return true;
   }
 
-  async getNextEquipmentCode(companyId: string = 'COM-001'): Promise<string> {
+  async getNextEquipmentCode(_companyId?: string): Promise<string> {
     const repo = await this.getRepo();
-    const count = await repo.count({ where: { companyId } });
-    const nextSeq = count + 1;
-    return `EQP-${String(nextSeq).padStart(3, '0')}`;
+    const equipment = await repo.find({ select: { equipmentCode: true } });
+
+    let maxSeq = 0;
+    for (const e of equipment) {
+      const code = e.equipmentCode || '';
+      const match = code.match(/EQP-(\d+)/i);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxSeq) {
+          maxSeq = num;
+        }
+      }
+    }
+
+    let nextSeq = maxSeq + 1;
+    let candidate = `EQP-${String(nextSeq).padStart(3, '0')}`;
+    while (await repo.findOne({ where: { equipmentCode: candidate } })) {
+      nextSeq++;
+      candidate = `EQP-${String(nextSeq).padStart(3, '0')}`;
+    }
+    return candidate;
   }
 
   async count(options: { companyId?: string; status?: EquipmentStatus } = {}): Promise<number> {
