@@ -273,20 +273,167 @@ export class OpportunityService {
     return created;
   }
 
-  async update(id: string, data: Partial<OpportunityModel>): Promise<OpportunityModel | null> {
-    const existing = await this.oppRepo.findById(id);
+  public async ensureClientForLeadOrOpp(
+    lead: LeadModel | null,
+    opp: OpportunityModel,
+    userContext?: { companyId?: string; branchId?: string | null; role?: string }
+  ): Promise<ClientModel | null> {
+    try {
+      const ds = await getDataSource();
+      const clientRepo = ds.getRepository(ClientModel);
+      const leadRepo = ds.getRepository(LeadModel);
+      const clientRepoObj = new ClientRepository();
+
+      const isUUID = (str?: string | null) =>
+        Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim()));
+
+      let client: ClientModel | null = null;
+
+      // 1. Check opp.clientId
+      if (opp.clientId) {
+        client = isUUID(opp.clientId)
+          ? await clientRepo.findOne({ where: { id: opp.clientId } })
+          : await clientRepo.findOne({ where: { clientCode: opp.clientId } });
+      }
+
+      // 2. Check lead.clientId
+      if (!client && lead?.clientId) {
+        client = isUUID(lead.clientId)
+          ? await clientRepo.findOne({ where: { id: lead.clientId } })
+          : await clientRepo.findOne({ where: { clientCode: lead.clientId } });
+      }
+
+      // 3. Check by lead mobile
+      if (!client && lead?.mobile && lead.mobile.trim()) {
+        const cleanMobile = lead.mobile.trim().replace(/\D/g, '').slice(-10);
+        if (cleanMobile.length >= 10) {
+          client = await clientRepo.findOne({ where: { mobile: cleanMobile } });
+        }
+      }
+
+      // 4. Check by lead email
+      if (!client && lead?.email && lead.email.trim() && !lead.email.includes('@client.com')) {
+        client = await clientRepo.findOne({ where: { email: lead.email.trim() } });
+      }
+
+      // 5. If no client exists, create a new one
+      if (!client) {
+        const clientCode = await clientRepoObj.getNextClientCode();
+        const rawName = (lead?.clientName || lead?.contactPerson || opp.clientName || '').trim();
+        const rawComp = (lead?.company || lead?.organisation || opp.company || '').trim();
+        const dealTitle = (lead?.leadTitle || lead?.projectName || opp.name || 'Client Project').trim();
+
+        const clientName = rawName || rawComp || dealTitle;
+        const company = rawComp || rawName || clientName;
+        const contactPerson = rawName || clientName;
+        const mobile = (lead?.mobile || '9999999999').replace(/\D/g, '').slice(-10).padStart(10, '9');
+        const email = (lead?.email && !lead.email.includes('@client.com')
+          ? lead.email.trim()
+          : `${clientCode.toLowerCase().replace(/[^a-z0-9]/g, '')}@client.com`);
+        const address = (lead?.siteAddress || lead?.locationAddress || 'Main Office / Site').trim();
+        const city = (lead?.city || 'Chennai').trim();
+        const state = (lead?.state || 'Tamil Nadu').trim();
+        const country = (lead?.country || 'India').trim();
+        const clientType = lead?.projectType || 'Corporate';
+
+        const companyId = userContext?.companyId || lead?.companyId || opp.companyId || 'COM-001';
+        const branchId = userContext?.branchId !== undefined ? userContext.branchId : (lead?.branchId !== undefined ? lead.branchId : (opp.branchId || null));
+
+        client = clientRepo.create({
+          clientCode,
+          companyId,
+          branchId,
+          clientName,
+          company,
+          contactPerson,
+          mobile,
+          email,
+          address,
+          city,
+          state,
+          country,
+          clientType,
+          status: 'Active',
+          remarks: `Created automatically upon winning Opportunity ${opp.dealId || opp.name || clientName}`
+        });
+
+        client = await clientRepo.save(client);
+      }
+
+      // 6. Ensure relations are linked
+      if (client) {
+        if (!opp.clientId || opp.clientId !== client.id) {
+          opp.clientId = client.id;
+          await this.oppRepo.save(opp);
+        }
+        if (lead && (!lead.clientId || lead.clientId !== client.id)) {
+          lead.clientId = client.id;
+          lead.status = 'Won';
+          await leadRepo.save(lead);
+        }
+      }
+
+      return client;
+    } catch (err) {
+      console.warn('[OpportunityService] ensureClientForLeadOrOpp error:', err);
+      return null;
+    }
+  }
+
+  async update(id: string, data: Partial<OpportunityModel>, userContext?: any): Promise<OpportunityModel | null> {
+    let existing = await this.oppRepo.findById(id);
+    if (!existing) {
+      try {
+        const ds = await getDataSource();
+        const leadRepo = ds.getRepository(LeadModel);
+        const cleanId = id.replace(/^(OPP|LD|LEAD)-/i, '').trim();
+        const lead = !isNaN(Number(cleanId))
+          ? await leadRepo.findOne({ where: [{ id: Number(cleanId) }, { leadId: id }, { leadId: cleanId }, { leadId: `LEAD-${cleanId}` }] })
+          : await leadRepo.findOne({ where: [{ leadId: id }, { leadId: cleanId }] });
+        if (lead) {
+          existing = await this.syncSingleLead(lead);
+        }
+      } catch (findLeadErr) {
+        console.warn('[OpportunityService] update findLead fallback error:', findLeadErr);
+      }
+    }
     if (!existing) return null;
 
     if (data.stage && data.stage !== existing.stage) {
-      return await this.updateStage(id, data.stage, data.probability);
+      return await this.updateStage(id, data.stage, data.probability, userContext);
     }
 
     Object.assign(existing, data);
-    return await this.oppRepo.save(existing);
+    const saved = await this.oppRepo.save(existing);
+    if (saved.stage === 'Won') {
+      await this.ensureClientForLeadOrOpp(null, saved, userContext);
+    }
+    return saved;
   }
 
-  async updateStage(id: string, stage: string, explicitProbability?: number): Promise<OpportunityModel | null> {
-    const existing = await this.oppRepo.findById(id);
+  async updateStage(
+    id: string,
+    stage: string,
+    explicitProbability?: number,
+    userContext?: { companyId?: string; branchId?: string | null; role?: string }
+  ): Promise<OpportunityModel | null> {
+    let existing = await this.oppRepo.findById(id);
+    if (!existing) {
+      try {
+        const ds = await getDataSource();
+        const leadRepo = ds.getRepository(LeadModel);
+        const cleanId = id.replace(/^(OPP|LD|LEAD)-/i, '').trim();
+        const lead = !isNaN(Number(cleanId))
+          ? await leadRepo.findOne({ where: [{ id: Number(cleanId) }, { leadId: id }, { leadId: cleanId }, { leadId: `LEAD-${cleanId}` }] })
+          : await leadRepo.findOne({ where: [{ leadId: id }, { leadId: cleanId }] });
+        if (lead) {
+          existing = await this.syncSingleLead(lead);
+        }
+      } catch (findLeadErr) {
+        console.warn('[OpportunityService] updateStage findLead fallback error:', findLeadErr);
+      }
+    }
+
     if (!existing) return null;
 
     existing.stage = stage;
@@ -303,81 +450,14 @@ export class OpportunityService {
       try {
         const ds = await getDataSource();
         const leadRepo = ds.getRepository(LeadModel);
-        const clientRepo = ds.getRepository(ClientModel);
-        const clientRepoObj = new ClientRepository();
+        const cleanLeadId = existing.leadId.replace(/^(LD|LEAD)-/i, '').trim();
+        const lead = !isNaN(Number(cleanLeadId))
+          ? await leadRepo.findOne({ where: [{ id: Number(cleanLeadId) }, { leadId: existing.leadId }, { leadId: cleanLeadId }] })
+          : await leadRepo.findOne({ where: [{ leadId: existing.leadId }, { leadId: cleanLeadId }] });
 
-        const lead = !isNaN(Number(existing.leadId))
-          ? await leadRepo.findOne({ where: { id: Number(existing.leadId) } })
-          : await leadRepo.findOne({ where: { leadId: existing.leadId } });
         if (lead) {
           if (stage === 'Won') {
             lead.status = 'Won';
-
-            // Ensure Client exists in database for this Won Deal
-            const isUUID = (str?: string | null) => Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim()));
-            let client: ClientModel | null = null;
-            if (existing.clientId) {
-              client = isUUID(existing.clientId)
-                ? await clientRepo.findOne({ where: { id: existing.clientId } })
-                : await clientRepo.findOne({ where: { clientCode: existing.clientId } });
-            }
-            if (!client && lead.clientId) {
-              client = isUUID(lead.clientId)
-                ? await clientRepo.findOne({ where: { id: lead.clientId } })
-                : await clientRepo.findOne({ where: { clientCode: lead.clientId } });
-            }
-            if (!client && lead.mobile) {
-              client = await clientRepo.findOne({ where: { mobile: lead.mobile.trim() } });
-            }
-            if (!client && (lead.company || lead.contactPerson || lead.clientName || existing.clientName || existing.company)) {
-              const compName = (lead.company || existing.company || '').trim();
-              const persName = (lead.contactPerson || lead.clientName || existing.clientName || '').trim();
-              const conditions: any[] = [];
-              if (compName) {
-                conditions.push({ company: compName }, { clientName: compName });
-              }
-              if (persName) {
-                conditions.push({ contactPerson: persName }, { clientName: persName });
-              }
-              if (conditions.length > 0) {
-                client = await clientRepo.findOne({ where: conditions });
-              }
-            }
-
-            // If not existing, automatically create Client record
-            if (!client) {
-              const clientCode = await clientRepoObj.getNextClientCode();
-              const clientName = (lead.clientName || lead.contactPerson || lead.company || existing.clientName || 'Client Account').trim();
-              const company = (lead.company || lead.organisation || existing.company || clientName).trim();
-              const contactPerson = (lead.contactPerson || lead.clientName || clientName).trim();
-              const mobile = (lead.mobile || '9999999999').replace(/\D/g, '').slice(0, 10).padStart(10, '9');
-              const email = (lead.email || `${clientCode.toLowerCase().replace(/[^a-z0-9]/g, '')}@client.com`).trim();
-
-              client = clientRepo.create({
-                clientCode,
-                companyId: lead.companyId || existing.companyId || 'COM-001',
-                branchId: lead.branchId !== undefined ? lead.branchId : existing.branchId,
-                clientName,
-                company,
-                contactPerson,
-                mobile,
-                email,
-                address: lead.siteAddress || lead.locationAddress || 'Main Office / Site',
-                city: lead.city || 'Chennai',
-                state: lead.state || 'Tamil Nadu',
-                country: lead.country || 'India',
-                clientType: lead.projectType || 'Corporate',
-                status: 'Active',
-                remarks: `Created automatically upon winning Opportunity ${existing.dealId || existing.name}`
-              });
-              client = await clientRepo.save(client);
-            }
-
-            if (client) {
-              lead.clientId = client.id;
-              existing.clientId = client.id;
-              await this.oppRepo.save(existing);
-            }
           } else if (stage === 'Lost') {
             lead.status = 'Lost';
           } else if (stage === 'Negotiation') {
@@ -390,43 +470,18 @@ export class OpportunityService {
             }
           }
           await leadRepo.save(lead);
+
+          if (stage === 'Won') {
+            await this.ensureClientForLeadOrOpp(lead, saved, userContext);
+          }
+        } else if (stage === 'Won') {
+          await this.ensureClientForLeadOrOpp(null, saved, userContext);
         }
       } catch (err) {
         console.warn('[OpportunityService] Lead sync note:', err);
       }
-    } else if (stage === 'Won' && !existing.clientId) {
-      try {
-        const ds = await getDataSource();
-        const clientRepo = ds.getRepository(ClientModel);
-        const clientRepoObj = new ClientRepository();
-        const clientCode = await clientRepoObj.getNextClientCode();
-        const clientName = (existing.clientName || existing.company || 'Client Account').trim();
-        const company = (existing.company || existing.clientName || clientName).trim();
-
-        let client = await clientRepo.findOne({
-          where: [{ company }, { clientName }]
-        });
-        if (!client) {
-          client = clientRepo.create({
-            clientCode,
-            companyId: existing.companyId || 'COM-001',
-            branchId: existing.branchId || null,
-            clientName,
-            company,
-            contactPerson: clientName,
-            mobile: '9999999999',
-            email: `${clientCode.toLowerCase().replace(/[^a-z0-9]/g, '')}@client.com`,
-            clientType: 'Corporate',
-            status: 'Active',
-            remarks: `Created automatically upon winning Opportunity ${existing.dealId || existing.name}`
-          });
-          client = await clientRepo.save(client);
-        }
-        existing.clientId = client.id;
-        await this.oppRepo.save(existing);
-      } catch (err) {
-        console.warn('[OpportunityService] Direct opp client create note:', err);
-      }
+    } else if (stage === 'Won') {
+      await this.ensureClientForLeadOrOpp(null, saved, userContext);
     }
 
     return saved;
