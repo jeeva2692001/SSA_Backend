@@ -1,0 +1,40 @@
+
+name: Sync Sundar to Jeeva
+
+on:
+  push:
+    branches:
+      - render_live
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Sundar
+        uses: actions/checkout@v4
+        with:
+          ref: render_live
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+
+      - name: Sync to Jeeva personal repository
+        env:
+          TOKEN: ${{ secrets.JEEVA_GITHUB_TOKEN }}
+        run: |
+          git remote add jeeva https://x-access-token:${TOKEN}@github.com/jeeva2692001/SSA_Backend.git
+
+          git fetch jeeva render_live
+
+          git checkout -B sync-branch jeeva/render_live
+
+          git merge origin/render_live --no-edit
+
+          git push jeeva HEAD:render_live
