@@ -86,8 +86,18 @@ export class ResourceAllocationRepository {
 
   async create(data: Partial<ResourceAllocationModel>): Promise<ResourceAllocationModel> {
     const repo = await this.getRepo();
-    const entity = repo.create(data);
-    return await repo.save(entity);
+    try {
+      const entity = repo.create(data);
+      return await repo.save(entity);
+    } catch (err: any) {
+      if (err.message?.includes('duplicate key') || err.message?.includes('unique constraint') || err.code === '23505') {
+        const freshCode = await this.getNextAllocationCode();
+        data.allocationCode = freshCode;
+        const retryEntity = repo.create(data);
+        return await repo.save(retryEntity);
+      }
+      throw err;
+    }
   }
 
   async update(idOrCode: string, data: Partial<ResourceAllocationModel>): Promise<ResourceAllocationModel | null> {
@@ -108,11 +118,29 @@ export class ResourceAllocationRepository {
     return true;
   }
 
-  async getNextAllocationCode(companyId: string = 'COM-001'): Promise<string> {
+  async getNextAllocationCode(_companyId?: string): Promise<string> {
     const repo = await this.getRepo();
-    const count = await repo.count({ where: { companyId } });
-    const nextSeq = count + 101;
-    return `AL-${nextSeq}`;
+    const allocations = await repo.find({ select: { allocationCode: true } });
+
+    let maxSeq = 100;
+    for (const a of allocations) {
+      const code = a.allocationCode || '';
+      const match = code.match(/AL[C]?-(\d+)/i);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxSeq) {
+          maxSeq = num;
+        }
+      }
+    }
+
+    let nextSeq = maxSeq + 1;
+    let candidate = `AL-${nextSeq}`;
+    while (await repo.findOne({ where: { allocationCode: candidate } })) {
+      nextSeq++;
+      candidate = `AL-${nextSeq}`;
+    }
+    return candidate;
   }
 
   async count(options: { companyId?: string; status?: AllocationStatus } = {}): Promise<number> {

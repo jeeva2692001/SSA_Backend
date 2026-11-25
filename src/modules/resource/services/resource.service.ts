@@ -306,7 +306,15 @@ export class ResourceService {
     }
 
     const companyId = context.companyId || 'COM-001';
-    const allocationCode = data.allocationCode?.trim() || (await this.allocRepo.getNextAllocationCode(companyId));
+    let allocationCode = data.allocationCode?.trim();
+    if (!allocationCode) {
+      allocationCode = await this.allocRepo.getNextAllocationCode(companyId);
+    } else {
+      const existing = await this.allocRepo.findByIdOrCode(allocationCode);
+      if (existing) {
+        allocationCode = await this.allocRepo.getNextAllocationCode(companyId);
+      }
+    }
 
     const allocation = await this.allocRepo.create({
       ...data,
