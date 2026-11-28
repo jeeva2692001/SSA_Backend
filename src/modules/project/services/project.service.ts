@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { In } from 'typeorm';
 import { ProjectRepository } from '../repositories/project.repository';
 import { EmployeeRepository } from '../../employee/repositories/employee.repository';
 import { UserRepository } from '../../auth/repositories/user.repository';
@@ -18,7 +19,7 @@ import {
   FolderTemplateNode
 } from '../templates/project-folder.template';
 import { emailService } from '../../../shared/services/email.service';
-import { AppDataSource } from '../../../shared/config/data-source';
+import { AppDataSource, getDataSource } from '../../../shared/config/data-source';
 import { LeadModel } from '../../lead/models/lead.model';
 import { ClientModel } from '../../client/models/client.model';
 import { EmployeeModel } from '../../employee/models/employee.model';
@@ -216,6 +217,7 @@ export class ProjectService {
           }
           if (user) {
             const repo = await (this.userRepo as any).getRepository();
+            user.name = t.name.trim();
             user.role = t.role;
             user.password = hashedPassword;
             user.isFirstLogin = false;
@@ -501,60 +503,167 @@ export class ProjectService {
     return await repo.save(newDiscipline);
   }
 
+  // --- CLIENT ACCESS & LIVE CLIENT RESOLUTION HELPERS ---
+  private async getClientIdsForUser(user: any): Promise<Set<string>> {
+    const clientIds = new Set<string>();
+    const uEmail = String(user?.email || '').trim().toLowerCase();
+    if (!uEmail) return clientIds;
+
+    try {
+      const ds = AppDataSource.isInitialized ? AppDataSource : await getDataSource();
+      const clientRepo = ds.getRepository(ClientModel);
+      const qb = clientRepo.createQueryBuilder('c')
+        .select(['c.id'])
+        .where('LOWER(TRIM(c.email)) = :email', { email: uEmail });
+      if (user?.companyId) {
+        qb.andWhere('c.companyId = :companyId', { companyId: user.companyId });
+      }
+      const matched = await qb.getMany();
+      for (const c of matched) {
+        if (c.id) clientIds.add(String(c.id).trim().toLowerCase());
+      }
+    } catch (err) {
+      console.warn('[ProjectService] Failed resolving clientIds for user:', err);
+    }
+    return clientIds;
+  }
+
+  private async getClientMapByIds(clientIds: string[]): Promise<Map<string, ClientModel>> {
+    const map = new Map<string, ClientModel>();
+    const uniqueIds = Array.from(new Set(clientIds.filter(Boolean).map(id => id.trim())));
+    if (uniqueIds.length === 0) return map;
+
+    try {
+      const ds = AppDataSource.isInitialized ? AppDataSource : await getDataSource();
+      const clients = await ds.getRepository(ClientModel).find({
+        where: { id: In(uniqueIds) }
+      });
+      for (const c of clients) {
+        map.set(c.id, c);
+      }
+    } catch (err) {
+      console.warn('[ProjectService] Failed batch-loading clients:', err);
+    }
+    return map;
+  }
+
+  private doesTeamMemberMatchUser(m: any, user: any, isClientRole: boolean): boolean {
+    const uUserId = String(user?.userId || '').trim().toLowerCase();
+    const uEmail = String(user?.email || '').trim().toLowerCase();
+    const uEmployeeId = String(user?.employeeId || '').trim().toLowerCase();
+    const uName = String(user?.name || '').trim().toLowerCase();
+
+    const mUserId = String(m?.userId || '').trim().toLowerCase();
+    const mEmail = String(m?.email || '').trim().toLowerCase();
+    const mEmployeeId = String(m?.employeeId || '').trim().toLowerCase();
+    const mName = String(m?.name || '').trim().toLowerCase();
+    const mRole = String(m?.role || '').trim().toLowerCase();
+
+    if (isClientRole) {
+      // Strictly isolate Client users by unique identity (userId or email on Client team member)
+      if (mRole !== 'client') return false;
+      if (uUserId && mUserId && mUserId === uUserId) return true;
+      if (uEmail && mEmail && mEmail === uEmail) return true;
+      return false;
+    }
+
+    if (uUserId && mUserId && mUserId === uUserId) return true;
+    if (uEmail && mEmail && mEmail === uEmail) return true;
+    if (uEmployeeId && mEmployeeId && mEmployeeId === uEmployeeId) return true;
+    if (!mUserId && !mEmail && !mEmployeeId && uName && mName && mName === uName) return true;
+    return false;
+  }
+
+  async filterProjectsForUser(projects: ProjectModel[], user?: any): Promise<ProjectModel[]> {
+    if (!user || ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'].includes(user.role)) {
+      return projects;
+    }
+
+    const isClientRole = String(user.role || '').trim().toLowerCase() === 'client';
+    const clientIds = isClientRole ? await this.getClientIdsForUser(user) : new Set<string>();
+
+    return projects.filter(p => {
+      if (isClientRole) {
+        if (p.clientId && clientIds.has(String(p.clientId).trim().toLowerCase())) {
+          return true;
+        }
+      }
+
+      if (p.teamMembers) {
+        try {
+          const members = typeof p.teamMembers === 'string' ? JSON.parse(p.teamMembers) : p.teamMembers;
+          if (Array.isArray(members)) {
+            if (members.some((m: any) => this.doesTeamMemberMatchUser(m, user, isClientRole))) {
+              return true;
+            }
+          }
+        } catch (e) {
+          console.warn('[ProjectService] Failed to parse project teamMembers:', e);
+        }
+      }
+
+      return false;
+    });
+  }
+
+  async canUserAccessProject(projectOrId: ProjectModel | string, user?: any, companyId?: string): Promise<boolean> {
+    if (!user || ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'].includes(user.role)) {
+      return true;
+    }
+    let project: ProjectModel | null = null;
+    if (typeof projectOrId === 'string') {
+      project = await this.projectRepo.findProjectById(projectOrId, companyId);
+      if (!project) {
+        project = await this.projectRepo.findProjectByCode(projectOrId, companyId);
+      }
+    } else {
+      project = projectOrId;
+    }
+    if (!project) return false;
+
+    const filtered = await this.filterProjectsForUser([project], user);
+    return filtered.length > 0;
+  }
+
+  async canUserAccessDrawing(drawingId: string, user?: any): Promise<boolean> {
+    if (!user || ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'].includes(user.role)) {
+      return true;
+    }
+    let drawing = await this.projectRepo.findDrawingById(drawingId);
+    if (!drawing) {
+      drawing = await this.projectRepo.findDrawingByCode(drawingId);
+    }
+    if (!drawing) return false;
+    return await this.canUserAccessProject(drawing.projectId, user);
+  }
+
   // --- QUERY METHODS ---
   async getAllProjects(companyId?: string, user?: any) {
     await this.seedMasterData();
     let projects = await this.projectRepo.findAllProjects(companyId);
 
     // If user is a production or client role (not Super Admin / Company / Admin / Branch), filter to ONLY their project(s)
-    if (user && !['Super Admin', 'Company', 'Admin', 'Branch'].includes(user.role)) {
-      const uId = String(user.id || '').trim().toLowerCase();
-      const uUserId = String(user.userId || '').trim().toLowerCase();
-      const uEmail = String(user.email || '').trim().toLowerCase();
-      const uName = String(user.name || '').trim().toLowerCase();
-      const uRole = String(user.role || '').trim().toLowerCase();
+    projects = await this.filterProjectsForUser(projects, user);
 
-      projects = projects.filter(p => {
-        // 1. Check clientId / clientName for Client role
-        if (user.role === 'Client') {
-          if (p.clientId && (String(p.clientId).toLowerCase() === uId || String(p.clientId).toLowerCase() === uUserId)) return true;
-          if (p.clientName && String(p.clientName).toLowerCase() === uName) return true;
-        }
-
-        // 2. Check teamMembers JSON
-        if (p.teamMembers) {
-          try {
-            const members = typeof p.teamMembers === 'string' ? JSON.parse(p.teamMembers) : p.teamMembers;
-            if (Array.isArray(members)) {
-              const isMatch = members.some((m: any) => {
-                const mUserId = String(m.userId || '').trim().toLowerCase();
-                const mEmail = String(m.email || '').trim().toLowerCase();
-                const mName = String(m.name || '').trim().toLowerCase();
-                const mRole = String(m.role || '').trim().toLowerCase();
-
-                if (uUserId && mUserId && mUserId === uUserId) return true;
-                if (uEmail && mEmail && mEmail === uEmail) return true;
-                if (uName && mName && mName === uName) return true;
-                if (mRole === uRole && (mName === uName || mEmail === uEmail || mUserId === uUserId)) return true;
-                return false;
-              });
-              if (isMatch) return true;
-            }
-          } catch (e) {
-            console.warn('[ProjectService] Failed to parse project teamMembers:', e);
-          }
-        }
-
-        return false;
-      });
-    }
+    const clientMap = await this.getClientMapByIds(
+      projects.map(p => p.clientId || '').filter(Boolean)
+    );
 
     const result = [];
     for (const p of projects) {
+      const liveClient = p.clientId ? clientMap.get(p.clientId) : undefined;
+      if (liveClient?.clientName) {
+        p.clientName = liveClient.clientName;
+      }
+
       const enriched = await this.enrichProjectLiveData(p);
+      if (liveClient?.clientName) {
+        enriched.clientName = liveClient.clientName;
+      }
+
       const disciplines = await this.projectRepo.findProjectDisciplines(enriched.id);
       const drawings = await this.projectRepo.findDrawingsByProjectId(enriched.id);
-      const team = await this.resolveLiveTeamMembers(enriched);
+      const team = await this.resolveLiveTeamMembers(enriched, liveClient);
 
       // Clean & deduplicate disciplines
       const uniqueDisciplines: { code: string; folderCode: string }[] = [];
@@ -585,6 +694,8 @@ export class ProjectService {
 
       result.push({
         ...enriched,
+        clientName: liveClient?.clientName || enriched.clientName,
+        clientEmail: liveClient?.email || undefined,
         progress: calculatedProgress,
         teamMembers: team,
         enableReferencesFolder: isRefEnabled,
@@ -675,7 +786,7 @@ export class ProjectService {
     return project;
   }
 
-  async resolveLiveTeamMembers(project: ProjectModel): Promise<any[]> {
+  async resolveLiveTeamMembers(project: ProjectModel, preloadedClient?: ClientModel): Promise<any[]> {
     let parsedTeamMembers: any[] = [];
     if (project.teamMembers) {
       try {
@@ -693,9 +804,9 @@ export class ProjectService {
       const leadRepo = AppDataSource.getRepository(LeadModel);
 
       const activeEmployees = await empRepo.find({ where: { status: 'Active' } });
-      const client = project.clientId
+      const client = preloadedClient ?? (project.clientId
         ? await clientRepo.findOne({ where: { id: project.clientId } })
-        : await clientRepo.findOne({ where: { clientName: project.clientName } });
+        : await clientRepo.findOne({ where: { clientName: project.clientName } }));
 
       let matchedLead: LeadModel | null = null;
       if (project.clientId) {
@@ -805,9 +916,10 @@ export class ProjectService {
           if (m.role === 'Client' && client) {
             return {
               ...m,
-              phone: m.phone || client.mobile || (client as any).phone || '',
-              email: m.email || client.email || '',
-              designation: m.designation || (client.company ? `${client.company} Representative` : 'Authorized Client Representative'),
+              name: client.clientName || client.contactPerson || m.name,
+              phone: client.mobile || (client as any).phone || m.phone || '',
+              email: client.email || m.email || '',
+              designation: client.company ? `${client.company} Representative` : (m.designation || 'Authorized Client Representative'),
               department: m.department || 'Client Management'
             };
           }
@@ -842,10 +954,19 @@ export class ProjectService {
     }
     if (!project) return null;
 
+    const clientMap = project.clientId ? await this.getClientMapByIds([project.clientId]) : new Map<string, ClientModel>();
+    const liveClient = project.clientId ? clientMap.get(project.clientId) : undefined;
+    if (liveClient?.clientName) {
+      project.clientName = liveClient.clientName;
+    }
+
     const enriched = await this.enrichProjectLiveData(project);
+    if (liveClient?.clientName) {
+      enriched.clientName = liveClient.clientName;
+    }
     const disciplines = await this.projectRepo.findProjectDisciplines(enriched.id);
     const drawings = await this.projectRepo.findDrawingsByProjectId(enriched.id);
-    const parsedTeamMembers = await this.resolveLiveTeamMembers(enriched);
+    const parsedTeamMembers = await this.resolveLiveTeamMembers(enriched, liveClient);
 
     // Clean & deduplicate disciplines
     const uniqueDisciplines: { code: string; folderCode: string }[] = [];
@@ -865,6 +986,8 @@ export class ProjectService {
 
     return {
       ...enriched,
+      clientName: liveClient?.clientName || enriched.clientName,
+      clientEmail: liveClient?.email || undefined,
       enableReferencesFolder: isRefEnabled,
       allowClientDownload: Boolean(enriched.allowClientDownload),
       floors: this.safeParseFloors(enriched.floors),
@@ -1659,6 +1782,9 @@ export class ProjectService {
     if ((updates as any).pmApprovedBy !== undefined) payload.pmApprovedBy = (updates as any).pmApprovedBy;
     if ((updates as any).pmApprovedAt !== undefined) payload.pmApprovedAt = (updates as any).pmApprovedAt;
     if ((updates as any).reviewHistory !== undefined) payload.reviewHistory = (updates as any).reviewHistory;
+    if ((updates as any).reworkRequestedBy !== undefined) (payload as any).reworkRequestedBy = (updates as any).reworkRequestedBy;
+    if ((updates as any).reworkRequestedAt !== undefined) (payload as any).reworkRequestedAt = (updates as any).reworkRequestedAt;
+    if ((updates as any).reworkNotes !== undefined) (payload as any).reworkNotes = (updates as any).reworkNotes;
 
     const isFinalising = updates.status && updates.status.trim().toLowerCase() === 'finalised';
     if (isFinalising) {

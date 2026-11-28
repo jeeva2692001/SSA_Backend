@@ -5,8 +5,8 @@ import { LeadController } from '../../../../../src/modules/lead';
 const leadController = new LeadController();
 
 export async function GET(req: NextRequest) {
-  return await authMiddleware(req, async () => {
-    return await leadController.getTaglines(req);
+  return await authMiddleware(req, async (user) => {
+    return await leadController.getTaglines(req, user);
   });
 }
 

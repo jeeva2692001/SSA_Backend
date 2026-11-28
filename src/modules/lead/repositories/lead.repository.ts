@@ -45,9 +45,15 @@ export class LeadRepository {
   }
 
   // Categories
-  async findAllCategories(): Promise<ProjectCategoryModel[]> {
+  async findAllCategories(companyId?: string): Promise<ProjectCategoryModel[]> {
     const repo = await this.getCategoryRepo();
-    return await repo.find({ order: { id: 'ASC' } });
+    const query = repo.createQueryBuilder('category');
+    if (companyId) {
+      query.where('(category.companyId IS NULL OR category.companyId = :companyId)', { companyId });
+    } else {
+      query.where('category.companyId IS NULL');
+    }
+    return await query.orderBy('category.id', 'ASC').getMany();
   }
 
   async findCategoryById(id: number): Promise<ProjectCategoryModel | null> {
@@ -55,20 +61,26 @@ export class LeadRepository {
     return await repo.findOne({ where: { id } });
   }
 
-  async findCategoryByCode(code: string): Promise<ProjectCategoryModel | null> {
+  async findCategoryByCode(code: string, companyId?: string): Promise<ProjectCategoryModel | null> {
     const repo = await this.getCategoryRepo();
-    return await repo
+    const query = repo
       .createQueryBuilder('category')
-      .where('LOWER(TRIM(category.code)) = LOWER(TRIM(:code))', { code })
-      .getOne();
+      .where('LOWER(TRIM(category.code)) = LOWER(TRIM(:code))', { code });
+    if (companyId) {
+      query.andWhere('(category.companyId IS NULL OR category.companyId = :companyId)', { companyId });
+    }
+    return await query.getOne();
   }
 
-  async findCategoryByName(name: string): Promise<ProjectCategoryModel | null> {
+  async findCategoryByName(name: string, companyId?: string): Promise<ProjectCategoryModel | null> {
     const repo = await this.getCategoryRepo();
-    return await repo
+    const query = repo
       .createQueryBuilder('category')
-      .where('LOWER(TRIM(category.name)) = LOWER(TRIM(:name))', { name })
-      .getOne();
+      .where('LOWER(TRIM(category.name)) = LOWER(TRIM(:name))', { name });
+    if (companyId) {
+      query.andWhere('(category.companyId IS NULL OR category.companyId = :companyId)', { companyId });
+    }
+    return await query.getOne();
   }
 
   async createCategory(categoryData: Partial<ProjectCategoryModel>): Promise<ProjectCategoryModel> {
@@ -91,12 +103,14 @@ export class LeadRepository {
   }
 
   // Template Fields
-  async findTemplateFieldsByCategoryId(categoryId: number): Promise<CategoryTemplateFieldModel[]> {
+  async findTemplateFieldsByCategoryId(categoryId: number, companyId?: string): Promise<CategoryTemplateFieldModel[]> {
     const repo = await this.getFieldRepo();
-    return await repo.find({
-      where: { categoryId },
-      order: { displayOrder: 'ASC', id: 'ASC' }
-    });
+    const query = repo.createQueryBuilder('field')
+      .where('field.categoryId = :categoryId', { categoryId });
+    if (companyId) {
+      query.andWhere('(field.companyId IS NULL OR field.companyId = :companyId)', { companyId });
+    }
+    return await query.orderBy('field.displayOrder', 'ASC').addOrderBy('field.id', 'ASC').getMany();
   }
 
   async findTemplateFieldById(id: number): Promise<CategoryTemplateFieldModel | null> {
@@ -124,9 +138,9 @@ export class LeadRepository {
   }
 
   // Leads
-  async getNextLeadId(): Promise<string> {
+  async getNextLeadId(companyId?: string): Promise<string> {
     const repo = await this.getLeadRepo();
-    const leads = await repo.find();
+    const leads = companyId ? await repo.find({ where: { companyId } }) : await repo.find();
     let maxNum = 0;
     for (const l of leads) {
       const match = l.leadId.match(/^LEAD-(\d+)$/);
@@ -320,21 +334,32 @@ export class LeadRepository {
   }
 
   // Taglines
-  async findAllTaglines(): Promise<CategoryTaglineModel[]> {
+  async findAllTaglines(companyId?: string): Promise<CategoryTaglineModel[]> {
     const repo = await this.getTaglineRepo();
-    return await repo.find({
-      relations: { category: true },
-      order: { categoryId: 'ASC', displayOrder: 'ASC', name: 'ASC' }
-    });
+    const query = repo.createQueryBuilder('tagline')
+      .leftJoinAndSelect('tagline.category', 'category');
+    if (companyId) {
+      query.where('(tagline.companyId IS NULL OR tagline.companyId = :companyId)', { companyId });
+    }
+    return await query
+      .orderBy('tagline.categoryId', 'ASC')
+      .addOrderBy('tagline.displayOrder', 'ASC')
+      .addOrderBy('tagline.name', 'ASC')
+      .getMany();
   }
 
-  async findTaglinesByCategoryId(categoryId: number): Promise<CategoryTaglineModel[]> {
+  async findTaglinesByCategoryId(categoryId: number, companyId?: string): Promise<CategoryTaglineModel[]> {
     const repo = await this.getTaglineRepo();
-    return await repo.find({
-      where: { categoryId },
-      relations: { category: true },
-      order: { displayOrder: 'ASC', name: 'ASC' }
-    });
+    const query = repo.createQueryBuilder('tagline')
+      .leftJoinAndSelect('tagline.category', 'category')
+      .where('tagline.categoryId = :categoryId', { categoryId });
+    if (companyId) {
+      query.andWhere('(tagline.companyId IS NULL OR tagline.companyId = :companyId)', { companyId });
+    }
+    return await query
+      .orderBy('tagline.displayOrder', 'ASC')
+      .addOrderBy('tagline.name', 'ASC')
+      .getMany();
   }
 
   async findTaglineById(id: number): Promise<CategoryTaglineModel | null> {

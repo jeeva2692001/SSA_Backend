@@ -10,7 +10,9 @@ import { PerformanceReviewModel } from '../models/performance-review.model';
 import bcrypt from 'bcryptjs';
 import { UserRepository } from '../../auth/repositories/user.repository';
 import { CompanyRepository } from '../../company/repositories/company.repository';
+import { DepartmentRepository } from '../../company/repositories/department.repository';
 import { emailService } from '../../../shared/services/email.service';
+import { TaskRepository } from '../../task/repositories/task.repository';
 
 function formatCurrentTime(d = new Date()): string {
   let hours = d.getHours();
@@ -60,6 +62,8 @@ export class EmployeeService {
   private performanceReviewRepository: PerformanceReviewRepository;
   private userRepository: UserRepository;
   private companyRepository: CompanyRepository;
+  private departmentRepository: DepartmentRepository;
+  private taskRepository: TaskRepository;
 
   constructor() {
     this.employeeRepository = new EmployeeRepository();
@@ -69,6 +73,31 @@ export class EmployeeService {
     this.performanceReviewRepository = new PerformanceReviewRepository();
     this.userRepository = new UserRepository();
     this.companyRepository = new CompanyRepository();
+    this.departmentRepository = new DepartmentRepository();
+    this.taskRepository = new TaskRepository();
+  }
+
+  private async syncDepartmentHead(departmentName: string, employeeName: string, companyId: string) {
+    try {
+      if (!departmentName || !employeeName) return;
+      const dept = await this.departmentRepository.findByName(departmentName, companyId);
+      if (dept) {
+        const currentHead = (dept.head || '').trim();
+        if (!currentHead || currentHead.toLowerCase() === 'unassigned') {
+          dept.head = employeeName;
+          await this.departmentRepository.save(dept);
+        } else {
+          const headsList = currentHead.split(/[/,&]+/).map((h) => h.trim().toLowerCase());
+          if (!headsList.includes(employeeName.toLowerCase())) {
+            dept.head = `${currentHead} / ${employeeName}`;
+            await this.departmentRepository.save(dept);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error('[EmployeeService] Failed to sync department head:', err.message);
+    }
+    this.taskRepository = new TaskRepository();
   }
 
   // ==========================================
@@ -96,41 +125,38 @@ export class EmployeeService {
     }
 
     const rawPhone = employeeData.phone ? employeeData.phone.replace(/\D/g, '') : '';
-    const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : rawPhone;
-    if (cleanPhone.length !== 10) {
-      throw new Error('Mobile Phone number must be exactly 10 digits.');
+    const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : (rawPhone.length === 11 && rawPhone.startsWith('0') ? rawPhone.slice(1) : rawPhone);
+    if (cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      throw new Error('Mobile Phone number must be 10 digits and start with 6, 7, 8, or 9.');
+    }
+    if (/^(\d)\1{9}$/.test(cleanPhone)) {
+      throw new Error('Mobile Phone number cannot consist of all identical digits (e.g. 0000000000).');
     }
     employeeData.phone = cleanPhone;
 
-    // Check if employee name (which serves as login username) is already in use
+    // Check if employee name is already registered within the current company scope (BUG-039)
     const trimmedName = employeeData.name.trim();
-    const existingName = await this.employeeRepository.findByName(trimmedName);
+    const existingName = await this.employeeRepository.findByNameAndCompanyId(trimmedName, companyId);
     if (existingName) {
-      throw new Error(`Username "${trimmedName}" is already registered by another employee. Please choose a different name.`);
+      throw new Error(`Employee name "${trimmedName}" is already registered in this company. Please choose a different name.`);
     }
 
-    // Check if username is already registered in UserRepository
-    const existingUser = await this.userRepository.findByUserId(trimmedName);
-    const existingUserByName = await this.userRepository.findByName(trimmedName);
-    if (existingUser || existingUserByName) {
-      throw new Error(`Username "${trimmedName}" is already in use by an existing user account. Please choose a different name.`);
+    // Only conflict with contactPerson if it belongs to this same company
+    const currentCompany = await this.companyRepository.findByCompanyId(companyId);
+    if (currentCompany?.contactPerson && currentCompany.contactPerson.trim().toLowerCase() === trimmedName.toLowerCase()) {
+      throw new Error(`Username "${trimmedName}" matches this company's primary contact person login. Please choose a different name.`);
     }
 
-    // Check if name conflicts with a company contact person
-    const existingCompany = await this.companyRepository.findByContactPerson(trimmedName);
-    if (existingCompany) {
-      throw new Error(`Username "${trimmedName}" is already registered as a company contact person. Please choose a different name.`);
-    }
-
+    // Check email uniqueness strictly within the current company scope (plus protect Super Admin)
     const trimmedEmail = employeeData.email.trim().toLowerCase();
     const existing = await this.employeeRepository.findByEmailAndCompanyId(trimmedEmail, companyId);
     if (existing) {
-      throw new Error(`Employee email "${trimmedEmail}" is already registered.`);
+      throw new Error(`Employee email "${trimmedEmail}" is already registered in this company.`);
     }
 
     const existingUserEmail = await this.userRepository.findByEmail(trimmedEmail);
-    if (existingUserEmail) {
-      throw new Error(`Email "${trimmedEmail}" is already registered to another user account.`);
+    if (existingUserEmail && existingUserEmail.role === 'Super Admin') {
+      throw new Error(`Email "${trimmedEmail}" is reserved for a system administrator account.`);
     }
 
     if (employeeData.branchId) {
@@ -140,15 +166,22 @@ export class EmployeeService {
       }
     }
 
-    const employeeId = await this.employeeRepository.getNextEmployeeId();
+    const employeeId = await this.employeeRepository.getNextEmployeeId(companyId);
     employeeData.employeeId = employeeId;
+    employeeData.name = trimmedName;
+    employeeData.email = trimmedEmail;
     employeeData.companyId = companyId;
     
     const savedEmployee = await this.employeeRepository.createEmployee(employeeData);
 
-    // 1. Create or sync User Account with Employee Name as username and temporary password Pass@1234
+    // Sync Department Head if designated
+    if (employeeData.isDepartmentHead && savedEmployee.department) {
+      await this.syncDepartmentHead(savedEmployee.department, savedEmployee.name, companyId);
+    }
+
     const temporaryPassword = 'Pass@1234';
     const employeeUsername = savedEmployee.name.trim();
+    const companyScopedUserId = `${companyId}_${savedEmployee.employeeId}`;
     try {
       const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
 
@@ -159,28 +192,54 @@ export class EmployeeService {
         userRole = savedEmployee.designation;
       }
 
-      let existingUser = await this.userRepository.findByEmail(savedEmployee.email);
-      if (!existingUser) {
-        existingUser = await this.userRepository.findByName(employeeUsername);
-      }
-      if (!existingUser) {
-        existingUser = await this.userRepository.findByUserId(employeeUsername);
-      }
-      if (!existingUser) {
-        existingUser = await this.userRepository.findByUserId(savedEmployee.employeeId);
-      }
+      const [userByEmail, userByEmpId, userByScopedEmpId, userByUsername, companyContactConflict, activeEmployeesWithEmail] = await Promise.all([
+        this.userRepository.findByEmail(savedEmployee.email),
+        this.userRepository.findByUserId(savedEmployee.employeeId),
+        this.userRepository.findByUserId(companyScopedUserId),
+        this.userRepository.findByUserId(employeeUsername),
+        this.companyRepository.findByContactPerson(employeeUsername),
+        this.employeeRepository.findAllByEmail(savedEmployee.email),
+      ]);
 
-      if (existingUser) {
-        existingUser.userId = employeeUsername;
-        existingUser.email = savedEmployee.email;
-        existingUser.name = savedEmployee.name;
-        existingUser.password = hashedPassword;
-        existingUser.role = userRole;
-        existingUser.isFirstLogin = true;
-        await this.userRepository.saveUser(existingUser);
-      } else {
+      const belongsToOtherActiveCompany = activeEmployeesWithEmail.some(
+        (emp) => (emp.employeeId !== savedEmployee.employeeId || emp.companyId !== companyId) && emp.companyId !== companyId
+      );
+
+      // Choose a globally unique userId in `users` without clashing with other companies or company contact persons
+      const canUseNameAsUserId =
+        (!userByUsername || (userByEmail && userByUsername.id === userByEmail.id)) &&
+        !companyContactConflict;
+      const canUseEmpIdAsUserId =
+        !userByEmpId || (userByEmail && userByEmpId.id === userByEmail.id);
+      const resolvedUserId = canUseNameAsUserId
+        ? employeeUsername
+        : canUseEmpIdAsUserId
+        ? savedEmployee.employeeId
+        : companyScopedUserId;
+
+      if (userByEmail && !belongsToOtherActiveCompany) {
+        userByEmail.userId = resolvedUserId;
+        userByEmail.email = savedEmployee.email;
+        userByEmail.name = savedEmployee.name;
+        userByEmail.password = hashedPassword;
+        userByEmail.role = userRole;
+        userByEmail.isFirstLogin = true;
+        await this.userRepository.saveUser(userByEmail);
+      } else if (userByScopedEmpId && userByScopedEmpId.email?.toLowerCase() === savedEmployee.email.toLowerCase()) {
+        userByScopedEmpId.name = savedEmployee.name;
+        userByScopedEmpId.password = hashedPassword;
+        userByScopedEmpId.role = userRole;
+        userByScopedEmpId.isFirstLogin = true;
+        await this.userRepository.saveUser(userByScopedEmpId);
+      } else if (userByEmpId && userByEmpId.email?.toLowerCase() === savedEmployee.email.toLowerCase()) {
+        userByEmpId.name = savedEmployee.name;
+        userByEmpId.password = hashedPassword;
+        userByEmpId.role = userRole;
+        userByEmpId.isFirstLogin = true;
+        await this.userRepository.saveUser(userByEmpId);
+      } else if (!userByEmail) {
         await this.userRepository.createUser({
-          userId: employeeUsername,
+          userId: resolvedUserId,
           name: savedEmployee.name,
           email: savedEmployee.email,
           role: userRole,
@@ -212,24 +271,27 @@ export class EmployeeService {
   }
 
   async updateEmployee(employeeId: string, companyId: string, employeeData: Partial<EmployeeModel>): Promise<EmployeeModel> {
-    const employee = await this.employeeRepository.findByEmployeeId(employeeId);
+    const employee = await this.employeeRepository.findByEmployeeId(employeeId, companyId);
     if (!employee || employee.companyId !== companyId) {
       throw new Error('Employee not found.');
     }
 
     if (employeeData.name) {
       const trimmedName = employeeData.name.trim();
-      const existingName = await this.employeeRepository.findByName(trimmedName);
+      const existingName = await this.employeeRepository.findByNameAndCompanyId(trimmedName, companyId);
       if (existingName && existingName.employeeId !== employeeId) {
-        throw new Error(`Username "${trimmedName}" is already registered by another employee.`);
+        throw new Error(`Employee name "${trimmedName}" is already registered in this company.`);
       }
       employee.name = trimmedName;
     }
     if (employeeData.phone !== undefined) {
       const rawPhone = employeeData.phone ? employeeData.phone.replace(/\D/g, '') : '';
-      const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : rawPhone;
-      if (cleanPhone.length !== 10) {
-        throw new Error('Mobile Phone number must be exactly 10 digits.');
+      const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : (rawPhone.length === 11 && rawPhone.startsWith('0') ? rawPhone.slice(1) : rawPhone);
+      if (cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
+        throw new Error('Mobile Phone number must be 10 digits and start with 6, 7, 8, or 9.');
+      }
+      if (/^(\d)\1{9}$/.test(cleanPhone)) {
+        throw new Error('Mobile Phone number cannot consist of all identical digits (e.g. 0000000000).');
       }
       employee.phone = cleanPhone;
     }
@@ -260,15 +322,48 @@ export class EmployeeService {
       employee.email = trimmedEmail;
     }
 
+    if (employeeData.isDepartmentHead !== undefined) {
+      employee.isDepartmentHead = employeeData.isDepartmentHead;
+      if (employee.isDepartmentHead && (employeeData.department || employee.department)) {
+        await this.syncDepartmentHead(employeeData.department || employee.department, employee.name, companyId);
+      }
+    }
+
     return await this.employeeRepository.createEmployee(employee);
   }
 
   async deleteEmployee(employeeId: string, companyId: string): Promise<boolean> {
-    const employee = await this.employeeRepository.findByEmployeeId(employeeId);
+    const employee = await this.employeeRepository.findByEmployeeId(employeeId, companyId);
     if (!employee || employee.companyId !== companyId) {
       throw new Error('Employee not found.');
     }
-    return await this.employeeRepository.deleteByEmployeeId(employeeId);
+    const deleted = await this.employeeRepository.deleteByEmployeeId(employeeId, companyId);
+    if (deleted) {
+      try {
+        const remainingByEmail = employee.email ? await this.employeeRepository.findAllByEmail(employee.email) : [];
+        if (remainingByEmail.length === 0 && employee.email) {
+          const userRecord = await this.userRepository.findByEmail(employee.email);
+          if (userRecord && userRecord.role !== 'Super Admin') {
+            await this.userRepository.deleteById(userRecord.id);
+          }
+        }
+        const userByScopedId = await this.userRepository.findByUserId(`${companyId}_${employeeId}`);
+        if (userByScopedId && userByScopedId.role !== 'Super Admin') {
+          await this.userRepository.deleteById(userByScopedId.id);
+        }
+        const userByEmpId = await this.userRepository.findByUserId(employeeId);
+        if (
+          userByEmpId &&
+          userByEmpId.role !== 'Super Admin' &&
+          userByEmpId.email?.toLowerCase() === employee.email?.toLowerCase()
+        ) {
+          await this.userRepository.deleteById(userByEmpId.id);
+        }
+      } catch (err: any) {
+        console.warn('Failed to clean up user record after employee deletion:', err.message);
+      }
+    }
+    return deleted;
   }
 
   async getEmployeesByBranch(branchId: string): Promise<EmployeeModel[]> {
@@ -353,7 +448,7 @@ export class EmployeeService {
     if (filters.employeeId) {
       employees = employees.filter(e => e.employeeId.toLowerCase() === filters.employeeId!.toLowerCase());
       if (employees.length === 0) {
-        const singleEmp = await this.employeeRepository.findByEmployeeId(filters.employeeId);
+        const singleEmp = await this.employeeRepository.findByEmployeeId(filters.employeeId, companyId);
         if (singleEmp) employees = [singleEmp];
       }
     }
@@ -554,7 +649,7 @@ export class EmployeeService {
 
     let empName = data.employeeName;
     if (!empName) {
-      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId);
+      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId, companyId);
       empName = emp?.name || 'Staff Member';
     }
 
@@ -613,7 +708,7 @@ export class EmployeeService {
 
     let empName = data.employeeName;
     if (!empName) {
-      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId);
+      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId, companyId);
       empName = emp?.name || 'Staff Member';
     }
 
@@ -658,97 +753,9 @@ export class EmployeeService {
   // ==========================================
   // PERFORMANCE EVALUATION MODULE
   // ==========================================
-  async seedInitialPerformance(companyId: string): Promise<void> {
-    const count = await this.performanceReviewRepository.count(companyId);
-    if (count > 0) return;
-
-    console.log('[EmployeeService] Seeding initial performance reviews...');
-    const defaultReviews = [
-      {
-        reviewId: 'REV-101',
-        companyId,
-        employeeId: 'EMP-004',
-        employeeName: 'Ananya Deshmukh',
-        employeeRole: 'Project Architect',
-        reviewerName: 'Bhuvanasundar',
-        reviewPeriod: 'Q3 2026',
-        rating: 4.8,
-        qualityScore: 98,
-        timelinessScore: 95,
-        communicationScore: 96,
-        technicalScore: 96,
-        projectsCompleted: 8,
-        feedback: 'Consistently exceptional CAD detailing, client presentation quality, and BIM coordination across luxury villas.',
-        goals: 'Lead BIM coordination across commercial campus developments.',
-        certifications: 'Revit BIM Coordination Master, BREEAM Sustainable Design Certification',
-        status: 'Completed',
-        reviewDate: '2026-09-30'
-      },
-      {
-        reviewId: 'REV-102',
-        companyId,
-        employeeId: 'EMP-003',
-        employeeName: 'Siddharth Sen',
-        employeeRole: 'BIM Modeler & 3D Architect',
-        reviewerName: 'Ponshankar',
-        reviewPeriod: 'Q3 2026',
-        rating: 4.6,
-        qualityScore: 94,
-        timelinessScore: 92,
-        communicationScore: 90,
-        technicalScore: 95,
-        projectsCompleted: 12,
-        feedback: 'Outstanding parametric 3D visualization and fast turnaround for client revisions with zero structural clashes.',
-        goals: 'Conduct internal workshop on advanced V-Ray photorealism rendering.',
-        certifications: 'Revit BIM Coordination Master, V-Ray Architectural Photorealism Masterclass',
-        status: 'Completed',
-        reviewDate: '2026-09-28'
-      },
-      {
-        reviewId: 'REV-103',
-        companyId,
-        employeeId: 'EMP-009',
-        employeeName: 'Priya Ranganathan',
-        employeeRole: 'Technical Director',
-        reviewerName: 'Bhuvanasundar',
-        reviewPeriod: 'Q3 2026',
-        rating: 4.5,
-        qualityScore: 92,
-        timelinessScore: 89,
-        communicationScore: 93,
-        technicalScore: 91,
-        projectsCompleted: 6,
-        feedback: 'Meticulous municipal regulatory review and flawless compliance management with local planning authorities.',
-        goals: 'Standardize municipal drawing templates and checklists across regional branches.',
-        certifications: 'Local Fire & Municipal Bylaws Review, NBC 2016 Structural Compliance',
-        status: 'Completed',
-        reviewDate: '2026-09-25'
-      },
-      {
-        reviewId: 'REV-104',
-        companyId,
-        employeeId: 'EMP-022',
-        employeeName: 'Suresh Kumar M',
-        employeeRole: 'Project Management Engineer',
-        reviewerName: 'Bhuvanasundar',
-        reviewPeriod: 'Q3 2026',
-        rating: 4.7,
-        qualityScore: 95,
-        timelinessScore: 96,
-        communicationScore: 94,
-        technicalScore: 92,
-        projectsCompleted: 10,
-        feedback: 'Excellent site schedule management, contractor alignment, and proactive milestone tracking.',
-        goals: 'Implement automated mobile site inspection reports.',
-        certifications: 'PMP Construction Project Management, OSHA Site Safety Certification',
-        status: 'Completed',
-        reviewDate: '2026-09-22'
-      }
-    ];
-
-    for (const item of defaultReviews) {
-      await this.performanceReviewRepository.save(item);
-    }
+  async seedInitialPerformance(_companyId: string): Promise<void> {
+    // Dummy seeding disabled (BUG-040) so employees without actual records never get fabricated KPIs
+    return;
   }
 
   async getPerformanceData(companyId: string, filters: { employeeId?: string; period?: string; employeeName?: string }): Promise<any> {
@@ -756,11 +763,12 @@ export class EmployeeService {
 
     const reviews = await this.performanceReviewRepository.findByCompanyId(companyId, filters.employeeId, filters.period, filters.employeeName);
 
-    // Calculate aggregated metrics
+    // Calculate aggregated metrics strictly from recorded reviews (no default/placeholder scores)
     const totalReviews = reviews.length;
     const avgScore = totalReviews > 0
-      ? (reviews.reduce((acc, r) => acc + (r.rating || 0), 0) / totalReviews).toFixed(1)
-      : '4.8';
+      ? Number((reviews.reduce((acc, r) => acc + (r.rating || 0), 0) / totalReviews).toFixed(1))
+      : null;
+    const avgPercentage = avgScore !== null ? Math.round((avgScore / 5) * 100) : null;
     const totalProjects = reviews.reduce((acc, r) => acc + (r.projectsCompleted || 0), 0);
 
     // Dynamic Top Performers sorted by rating
@@ -772,24 +780,18 @@ export class EmployeeService {
         employeeId: r.employeeId,
         name: r.employeeName,
         role: r.employeeRole || 'Architect',
-        score: Math.round(((r.rating || 4.5) / 5) * 100),
+        score: Math.round(((r.rating || 0) / 5) * 100),
         rating: r.rating,
         count: r.projectsCompleted || 0,
         feedback: r.feedback,
         certifications: r.certifications
       }));
 
-    // Dynamic training & certifications summary
-    const certMap: Record<string, { count: number; level: string; title: string }> = {
-      'Revit BIM Coordination Master': { count: 0, level: 'Advanced', title: 'Revit BIM Coordination Master' },
-      'Local Fire & Municipal Bylaws Review': { count: 0, level: 'Compliance', title: 'Local Fire & Municipal Bylaws Review' },
-      'BREEAM Sustainable Design Certification': { count: 0, level: 'Green Design', title: 'BREEAM Sustainable Design Certification' },
-      'PMP Construction Project Management': { count: 0, level: 'Leadership', title: 'PMP Construction Project Management' },
-    };
-
+    // Dynamic training & certifications summary strictly from recorded reviews
+    const certMap: Record<string, { count: number; level: string; title: string }> = {};
     reviews.forEach(r => {
       if (r.certifications) {
-        const certs = r.certifications.split(',').map(s => s.trim());
+        const certs = r.certifications.split(',').map(s => s.trim()).filter(Boolean);
         certs.forEach(c => {
           if (!certMap[c]) {
             certMap[c] = { count: 1, level: 'Professional', title: c };
@@ -800,27 +802,85 @@ export class EmployeeService {
       }
     });
 
-    // Provide default counts if low
-    if (certMap['Revit BIM Coordination Master'].count === 0) certMap['Revit BIM Coordination Master'].count = 12;
-    if (certMap['Local Fire & Municipal Bylaws Review'].count === 0) certMap['Local Fire & Municipal Bylaws Review'].count = 8;
-    if (certMap['BREEAM Sustainable Design Certification'].count === 0) certMap['BREEAM Sustainable Design Certification'].count = 4;
-
     const certificationsList = Object.values(certMap).map(c => ({
       title: c.title,
       completed: `${c.count} Staff Certified`,
       level: c.level
     }));
 
+    // Employee-level real KPIs computed strictly from recorded attendance, tasks, and reviews (BUG-040)
+    let kpis: {
+      hasPerformanceData: boolean;
+      weeklyUtilizedLoad: number | null;
+      slaCompliance: number | null;
+      totalReviews: number;
+      totalTasks: number;
+      attendanceLogsCount: number;
+    } | undefined;
+
+    if (filters.employeeId) {
+      const today = new Date();
+      const todayStr = getTodayDateStr(today);
+      const weekAgo = new Date(today);
+      weekAgo.setDate(today.getDate() - 6);
+      const weekAgoStr = getTodayDateStr(weekAgo);
+
+      const [attendanceLogs, employeeTasks] = await Promise.all([
+        this.attendanceRepository.findByCompanyId(companyId, undefined, filters.employeeId),
+        this.taskRepository.findAll({ companyId, assignedToId: filters.employeeId }),
+      ]);
+
+      const recentLogs = attendanceLogs.filter((l) => l.date >= weekAgoStr && l.date <= todayStr);
+      const attendanceLogsCount = attendanceLogs.length;
+
+      let weeklyUtilizedLoad: number | null = null;
+      if (recentLogs.length > 0) {
+        const totalHours = recentLogs.reduce((sum, l) => sum + (Number(l.workHours) || 0), 0);
+        weeklyUtilizedLoad = Math.min(100, Math.round((totalHours / 40) * 100));
+      } else if (employeeTasks.length > 0) {
+        const totalProgress = employeeTasks.reduce((sum, t) => sum + (Number(t.progress) || 0), 0);
+        weeklyUtilizedLoad = Math.round(totalProgress / employeeTasks.length);
+      }
+
+      let slaCompliance: number | null = null;
+      if (totalReviews > 0) {
+        const scoreSum = reviews.reduce((sum, r) => {
+          const score =
+            r.timelinessScore ??
+            r.qualityScore ??
+            Math.round(((Number(r.rating) || 0) / 5) * 100);
+          return sum + Number(score || 0);
+        }, 0);
+        slaCompliance = Math.round(scoreSum / totalReviews);
+      } else if (employeeTasks.length > 0) {
+        const onTimeCount = employeeTasks.filter(
+          (t) => t.status === 'Done' || !t.dueDate || t.dueDate >= todayStr
+        ).length;
+        slaCompliance = Math.round((onTimeCount / employeeTasks.length) * 100);
+      }
+
+      kpis = {
+        hasPerformanceData:
+          totalReviews > 0 || employeeTasks.length > 0 || recentLogs.length > 0,
+        weeklyUtilizedLoad,
+        slaCompliance,
+        totalReviews,
+        totalTasks: employeeTasks.length,
+        attendanceLogsCount,
+      };
+    }
+
     return {
       reviews,
       topPerformers,
       certifications: certificationsList,
       metrics: {
-        avgScore: Number(avgScore),
-        avgPercentage: Math.round((Number(avgScore) / 5) * 100),
+        avgScore,
+        avgPercentage,
         totalReviews,
         totalProjects
-      }
+      },
+      ...(kpis ? { kpis } : {})
     };
   }
 
@@ -832,7 +892,7 @@ export class EmployeeService {
     let empName = data.employeeName;
     let empRole = data.employeeRole;
     if (!empName || !empRole) {
-      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId);
+      const emp = await this.employeeRepository.findByEmployeeId(data.employeeId, companyId);
       if (emp) {
         empName = empName || emp.name;
         empRole = empRole || emp.designation;

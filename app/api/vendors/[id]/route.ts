@@ -6,8 +6,8 @@ const vendorController = new VendorController();
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = await params;
-  return await authMiddleware(req, async (_user: any) => {
-    return await vendorController.getVendorById(req, resolvedParams.id);
+  return await authMiddleware(req, async (user: any) => {
+    return await vendorController.getVendorById(req, resolvedParams.id, user);
   });
 }
 

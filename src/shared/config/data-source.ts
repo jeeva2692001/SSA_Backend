@@ -108,6 +108,10 @@ export function createDataSource(): DataSource {
     ssl: envConfig.database.ssl,
     synchronize: true,
     logging: true,
+    extra: {
+      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: 30000,
+    },
     entities: entitiesList,
     migrations: [],
     subscribers: [],
@@ -160,7 +164,10 @@ export function applyPatches(ds: DataSource) {
   (ds as any).__safeGetRepositoryPatched = true;
 }
 
-const globalRef = global as unknown as { AppDataSource: DataSource | undefined };
+const globalRef = global as unknown as {
+  AppDataSource: DataSource | undefined;
+  AppDataSourceInitPromise?: Promise<DataSource> | null;
+};
 
 if (globalRef.AppDataSource) {
   const entityNames = (globalRef.AppDataSource.options.entities as any[])?.map(
@@ -252,8 +259,13 @@ export async function getDataSource(): Promise<DataSource> {
     const hasResourceAllocation = AppDataSource.entityMetadatas.some(
       m => m.name === 'ResourceAllocationModel' || m.tableName === 'resource_allocations'
     );
-    if (!hasRolePermission || !hasDepartment || !hasInvoice || !hasOpportunity || !hasMilestone || !hasMaterialApproval || !hasAttendance || !hasLeave || !hasPerformance || !hasVendor || !hasTask || !hasAsset || !hasMaterial || !hasEquipment || !hasResourceAllocation) {
-      console.log('[DataSource] Re-creating AppDataSource to load new entities (EquipmentModel / ResourceAllocationModel etc)...');
+    const rolePermissionMeta = AppDataSource.entityMetadatas.find(
+      m => m.name === 'RolePermissionModel' || m.tableName === 'role_permissions'
+    );
+    const hasCompanyIdOnRolePermission = !!rolePermissionMeta?.columns.some(c => c.propertyName === 'companyId');
+
+    if (!hasCompanyIdOnRolePermission || !hasRolePermission || !hasDepartment || !hasInvoice || !hasOpportunity || !hasMilestone || !hasMaterialApproval || !hasAttendance || !hasLeave || !hasPerformance || !hasVendor || !hasTask || !hasAsset || !hasMaterial || !hasEquipment || !hasResourceAllocation) {
+      console.log('[DataSource] Re-creating AppDataSource to load new entities / updated columns (RolePermissionModel.companyId etc)...');
       try {
         await AppDataSource.destroy();
       } catch {}
@@ -265,109 +277,94 @@ export async function getDataSource(): Promise<DataSource> {
   }
 
   if (!AppDataSource.isInitialized) {
-    await AppDataSource.initialize();
-    applyPatches(AppDataSource);
-    globalRef.AppDataSource = AppDataSource;
+    if (globalRef.AppDataSourceInitPromise) {
+      return await globalRef.AppDataSourceInitPromise;
+    }
 
-    // Ensure all entity metadata targetNames are set to unique tableName to prevent minification-induced cyclic dependency ("Cyclic dependency: 'c'")
-    AppDataSource.entityMetadatas.forEach(m => {
-      if (m.tableName) {
-        (m as any).targetName = m.tableName;
-      }
-    });
+    globalRef.AppDataSourceInitPromise = (async () => {
+      try {
+        if (!AppDataSource.isInitialized) {
+          await AppDataSource.initialize();
+        }
+        applyPatches(AppDataSource);
+        globalRef.AppDataSource = AppDataSource;
 
-    // Seed default superadmin user if database is empty
-    try {
-      const userRepo = AppDataSource.getRepository(UserModel);
-      const count = await userRepo.count();
-      if (count === 0) {
-        const bcrypt = require('bcryptjs');
-        const hashedPassword = await bcrypt.hash('Admin@123', 10);
-        const adminUser = userRepo.create({
-          userId: 'superadmin',
-          name: 'Sundar Sundram',
-          email: 'sundar@sundramarchitects.com',
-          role: 'Super Admin',
-          password: hashedPassword,
+        // Ensure all entity metadata targetNames are set to unique tableName to prevent minification-induced cyclic dependency ("Cyclic dependency: 'c'")
+        AppDataSource.entityMetadatas.forEach(m => {
+          if (m.tableName) {
+            (m as any).targetName = m.tableName;
+          }
         });
-        await userRepo.save(adminUser);
-        console.log('[Seed] Default superadmin user seeded successfully.');
+
+        // Seed default superadmin user if database is empty
+        try {
+          const userRepo = AppDataSource.getRepository(UserModel);
+          const count = await userRepo.count();
+          if (count === 0) {
+            const bcrypt = require('bcryptjs');
+            const hashedPassword = await bcrypt.hash('Admin@123', 10);
+            const adminUser = userRepo.create({
+              userId: 'superadmin',
+              name: 'Sundar Sundram',
+              email: 'sundar@sundramarchitects.com',
+              role: 'Super Admin',
+              password: hashedPassword,
+            });
+            await userRepo.save(adminUser);
+            console.log('[Seed] Default superadmin user seeded successfully.');
+          }
+        } catch (err) {
+          console.error('[Seed] Error seeding default admin user:', err);
+        }
+
+        // Seed default company if database has no companies
+        try {
+          const companyRepo = AppDataSource.getRepository(CompanyModel);
+          const companyCount = await companyRepo.count();
+          if (companyCount === 0) {
+            const bcrypt = require('bcryptjs');
+            const hashedPassword = await bcrypt.hash('Admin@123', 10);
+            const defaultCompany = companyRepo.create({
+              companyId: 'COM-001',
+              name: 'Sundram Architects',
+              status: 'Active',
+              address: 'Chennai, Tamil Nadu, India',
+              email: 'sundar@sundramarchitects.com',
+              contactPerson: 'Sundar Sundram',
+              mobileNumber: '9876543210',
+              designation: 'Proprietor',
+              gstNo: '33ABCDE1234F1Z0',
+              panNo: 'ABCDE1234F',
+              password: hashedPassword,
+            });
+            await companyRepo.save(defaultCompany);
+            console.log('[Seed] Default company seeded successfully.');
+          }
+        } catch (err) {
+          console.error('[Seed] Error seeding default company:', err);
+        }
+
+        // Seed default RBAC, Departments, Invoices, Opportunities, and Vendors in parallel
+        await Promise.allSettled([
+          import('../../modules/rbac/services/rbac.service').then(({ RbacService }) => new RbacService().ensureSeeded())
+            .catch((err) => console.error('[Seed] Error seeding default RBAC roles and permissions:', err)),
+          import('../../modules/company/services/department.service').then(({ DepartmentService }) => new DepartmentService().ensureSeeded())
+            .catch((err) => console.error('[Seed] Error seeding default departments:', err)),
+          import('../../modules/billing/services/invoice.service').then(({ InvoiceService }) => new InvoiceService().ensureSeeded())
+            .catch((err) => console.error('[Seed] Error seeding default invoices:', err)),
+          import('../../modules/lead/services/opportunity.service').then(({ OpportunityService }) => new OpportunityService().ensureSeeded())
+            .catch((err) => console.error('[Seed] Error seeding default opportunities:', err)),
+          import('../../modules/vendor/services/vendor.service').then(({ VendorService }) => new VendorService().ensureSeeded())
+            .catch((err) => console.error('[Seed] Error seeding default vendors:', err)),
+        ]);
+
+        return AppDataSource;
+      } finally {
+        globalRef.AppDataSourceInitPromise = null;
       }
-    } catch (err) {
-      console.error('[Seed] Error seeding default admin user:', err);
-    }
+    })();
 
-    // Seed default company if database has no companies
-    try {
-      const companyRepo = AppDataSource.getRepository(CompanyModel);
-      const companyCount = await companyRepo.count();
-      if (companyCount === 0) {
-        const bcrypt = require('bcryptjs');
-        const hashedPassword = await bcrypt.hash('Admin@123', 10);
-        const defaultCompany = companyRepo.create({
-          companyId: 'COM-001',
-          name: 'Sundram Architects',
-          status: 'Active',
-          address: 'Chennai, Tamil Nadu, India',
-          email: 'sundar@sundramarchitects.com',
-          contactPerson: 'Sundar Sundram',
-          mobileNumber: '9876543210',
-          designation: 'Proprietor',
-          gstNo: '33ABCDE1234F1Z0',
-          panNo: 'ABCDE1234F',
-          password: hashedPassword,
-        });
-        await companyRepo.save(defaultCompany);
-        console.log('[Seed] Default company seeded successfully.');
-      }
-    } catch (err) {
-      console.error('[Seed] Error seeding default company:', err);
-    }
-
-    // Seed default RBAC permissions matrix
-    try {
-      const { RbacService } = await import('../../modules/rbac/services/rbac.service');
-      const rbacService = new RbacService();
-      await rbacService.ensureSeeded();
-    } catch (err) {
-      console.error('[Seed] Error seeding default RBAC roles and permissions:', err);
-    }
-
-    // Seed default Departments
-    try {
-      const { DepartmentService } = await import('../../modules/company/services/department.service');
-      const departmentService = new DepartmentService();
-      await departmentService.ensureSeeded();
-    } catch (err) {
-      console.error('[Seed] Error seeding default departments:', err);
-    }
-
-    // Seed default Invoices / Billing records
-    try {
-      const { InvoiceService } = await import('../../modules/billing/services/invoice.service');
-      const invoiceService = new InvoiceService();
-      await invoiceService.ensureSeeded();
-    } catch (err) {
-      console.error('[Seed] Error seeding default invoices:', err);
-    }
-
-    // Seed default Opportunities / Deals
-    try {
-      const { OpportunityService } = await import('../../modules/lead/services/opportunity.service');
-      const oppService = new OpportunityService();
-      await oppService.ensureSeeded();
-    } catch (err) {
-      console.error('[Seed] Error seeding default opportunities:', err);
-    }
-
-    // Seed default Vendors
-    try {
-      const { VendorService } = await import('../../modules/vendor/services/vendor.service');
-      const vendorService = new VendorService();
-      await vendorService.ensureSeeded();
-    } catch (err) {
-      console.error('[Seed] Error seeding default vendors:', err);
-    }
+    await globalRef.AppDataSourceInitPromise;
   }
 
   // Dynamically attach any newly added models without breaking active connections

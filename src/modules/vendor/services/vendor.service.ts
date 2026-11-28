@@ -36,8 +36,8 @@ export class VendorService {
     return await this.vendorRepo.findAll(filterOptions);
   }
 
-  async getVendorById(idOrCode: string): Promise<VendorModel | null> {
-    return await this.vendorRepo.findByIdOrCode(idOrCode);
+  async getVendorById(idOrCode: string, companyId?: string): Promise<VendorModel | null> {
+    return await this.vendorRepo.findByIdOrCode(idOrCode, companyId);
   }
 
   private validateVendorInputs(data: Partial<VendorModel>): void {
@@ -83,7 +83,7 @@ export class VendorService {
 
   async createVendor(
     data: Partial<VendorModel>,
-    context: { companyId?: string; branchId?: string | null; userId?: string; role?: string }
+    context: { companyId?: string; branchId?: string | null; userId?: string; name?: string; role?: string }
   ): Promise<VendorModel> {
     if (!data.vendorName || !data.vendorName.trim()) {
       throw new Error('Vendor name is required.');
@@ -281,13 +281,18 @@ export class VendorService {
     const branchId = data.branchId !== undefined ? data.branchId : (context.branchId || null);
 
     if (data.vendorCode && data.vendorCode.trim()) {
-      const existing = await this.vendorRepo.findByCode(data.vendorCode.trim());
+      const existing = await this.vendorRepo.findByCode(data.vendorCode.trim(), companyId);
       if (existing) {
-        throw new Error(`Vendor code "${data.vendorCode.trim()}" is already in use by vendor "${existing.vendorName}".`);
+        throw new Error(`Vendor code "${data.vendorCode.trim()}" is already in use by vendor "${existing.vendorName}" in this company.`);
       }
     }
 
-    const initialStatus: VendorApprovalStatus = data.approvalStatus || 'Pending Approval';
+    // Vendors created directly by Admin roles skip self-approval; employee/non-admin registrations require Admin approval (BUG-043)
+    const ADMIN_ROLES = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'];
+    const isAdminCreator = !!context.role && ADMIN_ROLES.includes(context.role.trim());
+    const initialStatus: VendorApprovalStatus = isAdminCreator ? 'Approved' : 'Pending Approval';
+    const approvedBy = isAdminCreator ? (context.name || context.userId || context.role || 'Admin') : undefined;
+    const approvedAt = isAdminCreator ? new Date() : undefined;
     const ratingNum = typeof data.rating === 'number' ? data.rating : (parseFloat(String(data.rating || '4.0')) || 4.0);
 
     let attempts = 0;
@@ -310,6 +315,9 @@ export class VendorService {
           branchId,
           rating: Math.min(5, Math.max(1, ratingNum)),
           approvalStatus: initialStatus,
+          approvedBy,
+          approvedAt,
+          rejectionReason: undefined,
           contactPerson: cleanContactPerson,
           mobile: cleanMobile,
           email: data.email?.trim() || undefined,
@@ -350,7 +358,7 @@ export class VendorService {
   ): Promise<VendorModel | null> {
     this.validateVendorInputs(data);
 
-    const existing = await this.vendorRepo.findByIdOrCode(id);
+    const existing = await this.vendorRepo.findByIdOrCode(id, _context?.companyId);
     if (!existing) {
       throw new Error(`Vendor with ID "${id}" not found.`);
     }
@@ -555,9 +563,9 @@ export class VendorService {
   async updateApprovalStatus(
     id: string,
     status: VendorApprovalStatus,
-    meta: { approvedBy?: string; rejectionReason?: string } = {}
+    meta: { approvedBy?: string; rejectionReason?: string; companyId?: string } = {}
   ): Promise<VendorModel | null> {
-    const existing = await this.vendorRepo.findByIdOrCode(id);
+    const existing = await this.vendorRepo.findByIdOrCode(id, meta.companyId);
     if (!existing) {
       throw new Error(`Vendor with ID "${id}" not found.`);
     }
@@ -583,150 +591,14 @@ export class VendorService {
     return await this.vendorRepo.save(existing);
   }
 
-  async deleteVendor(id: string): Promise<boolean> {
-    const existing = await this.vendorRepo.findByIdOrCode(id);
+  async deleteVendor(id: string, companyId?: string): Promise<boolean> {
+    const existing = await this.vendorRepo.findByIdOrCode(id, companyId);
     if (!existing) return false;
     return await this.vendorRepo.delete(existing.id);
   }
 
-  async ensureSeeded(companyId?: string): Promise<void> {
-    try {
-      const count = await this.vendorRepo.count(companyId);
-      if (count > 0) return;
-
-      const targetCompany = companyId || 'COM-001';
-
-      const defaultVendors: Array<Partial<VendorModel>> = [
-        {
-          vendorCode: 'VEN-2026-001',
-          vendorName: 'Apex BIM Solutions Ltd',
-          category: 'Consultant',
-          tradeSpecialty: 'BIM Services & 3D Modeling',
-          contactPerson: 'Mr. Arvind Swamy',
-          mobile: '9845066112',
-          email: 'arvind@apexbim.com',
-          rating: 4.8,
-          approvalStatus: 'Approved',
-          city: 'Chennai',
-          state: 'Tamil Nadu',
-          approvedBy: 'Operations Lead',
-          approvedAt: new Date()
-        },
-        {
-          vendorCode: 'VEN-2026-002',
-          vendorName: 'UltraTech Cement & Building Materials',
-          category: 'Material Supplier',
-          tradeSpecialty: 'Concrete, Cement & Aggregates',
-          contactPerson: 'Mr. Rajesh Nambiar',
-          mobile: '9840012345',
-          email: 'orders@ultratech-materials.in',
-          rating: 4.9,
-          approvalStatus: 'Approved',
-          city: 'Coimbatore',
-          state: 'Tamil Nadu',
-          approvedBy: 'Procurement Manager',
-          approvedAt: new Date()
-        },
-        {
-          vendorCode: 'VEN-2026-003',
-          vendorName: 'Vikas Structural Labs & Contractors',
-          category: 'Contractor',
-          tradeSpecialty: 'Structural Steel & Heavy Civil Works',
-          contactPerson: 'Dr. Vikas Gowda',
-          mobile: '9900088220',
-          email: 'vgowda@vikaslabs.in',
-          rating: 4.5,
-          approvalStatus: 'Approved',
-          city: 'Bengaluru',
-          state: 'Karnataka',
-          approvedBy: 'Operations Lead',
-          approvedAt: new Date()
-        },
-        {
-          vendorCode: 'VEN-2026-004',
-          vendorName: 'EcoAir HVAC Engineering',
-          category: 'Contractor',
-          tradeSpecialty: 'VRV/VRF HVAC Equipment & Ducting',
-          contactPerson: 'Mr. Salim Merchant',
-          mobile: '9741055661',
-          email: 'salim@ecoairhvac.com',
-          rating: 3.8,
-          approvalStatus: 'Pending Approval',
-          city: 'Chennai',
-          state: 'Tamil Nadu'
-        },
-        {
-          vendorCode: 'VEN-2026-005',
-          vendorName: 'Matrix MEP Consultancies',
-          category: 'Consultant',
-          tradeSpecialty: 'Plumbing & Electrical Engineering Designs',
-          contactPerson: 'Mrs. Rekha Iyer',
-          mobile: '9884122330',
-          email: 'rekha@matrixmep.com',
-          rating: 4.2,
-          approvalStatus: 'Approved',
-          city: 'Chennai',
-          state: 'Tamil Nadu',
-          approvedBy: 'Design Lead',
-          approvedAt: new Date()
-        },
-        {
-          vendorCode: 'VEN-2026-006',
-          vendorName: 'Vanguard Geospatial & Soil Surveys',
-          category: 'Service Provider',
-          tradeSpecialty: 'LIDAR Drone Surveying & Geotechnical Soil Tests',
-          contactPerson: 'Mr. Mathew Thomas',
-          mobile: '9003099881',
-          email: 'm.thomas@vanguardgeo.com',
-          rating: 2.5,
-          approvalStatus: 'Rejected',
-          rejectionReason: 'Incomplete compliance documents and pending accreditation.',
-          city: 'Kochi',
-          state: 'Kerala'
-        },
-        {
-          vendorCode: 'VEN-2026-007',
-          vendorName: 'Premier Modular & Interior Furnishings',
-          category: 'Service Provider',
-          tradeSpecialty: 'Acoustic Ceilings, Drywalls & Interior Joinery',
-          contactPerson: 'Ms. Deepika Sundaram',
-          mobile: '9940177882',
-          email: 'deepika@premierinteriors.com',
-          rating: 4.6,
-          approvalStatus: 'Pending Approval',
-          city: 'Chennai',
-          state: 'Tamil Nadu'
-        },
-        {
-          vendorCode: 'VEN-2026-008',
-          vendorName: 'Schneider Electric Power Systems',
-          category: 'Material Supplier',
-          tradeSpecialty: 'Switchgear, Panels & Transformers',
-          contactPerson: 'Mr. Vinod Sharma',
-          mobile: '9810055443',
-          email: 'v.sharma@schneider-dist.in',
-          rating: 4.7,
-          approvalStatus: 'Approved',
-          city: 'Mumbai',
-          state: 'Maharashtra',
-          approvedBy: 'Procurement Manager',
-          approvedAt: new Date()
-        }
-      ];
-
-      for (const item of defaultVendors) {
-        if (!item.vendorCode) continue;
-        const existing = await this.vendorRepo.findByCode(item.vendorCode);
-        if (existing) continue;
-
-        await this.vendorRepo.create({
-          ...item,
-          companyId: targetCompany,
-          branchId: null
-        });
-      }
-    } catch (err) {
-      console.warn('[VendorService] ensureSeeded note:', err);
-    }
+  async ensureSeeded(_companyId?: string): Promise<void> {
+    // Dummy vendor seeding disabled (BUG-045) so newly created companies start with 0 vendors and generate VEN-YYYY-001 independently
+    return;
   }
 }

@@ -10,6 +10,10 @@ export interface TaskFilterOptions {
   priority?: TaskPriority | string;
   status?: TaskStatus | string;
   assignedToId?: string;
+  ownerScope?: {
+    employeeId?: string;
+    name?: string;
+  };
 }
 
 export class TaskRepository {
@@ -30,6 +34,53 @@ export class TaskRepository {
 
   async findAll(options: TaskFilterOptions = {}): Promise<TaskModel[]> {
     const repo = await this.getRepo();
+    if (options.ownerScope) {
+      const empId = (options.ownerScope.employeeId || '').trim().toLowerCase();
+      const empName = (options.ownerScope.name || '').trim().toLowerCase();
+      if (!empId && !empName) {
+        return [];
+      }
+
+      const qb = repo.createQueryBuilder('task');
+      if (options.companyId) {
+        qb.andWhere('task.companyId = :companyId', { companyId: options.companyId });
+      }
+      if (options.branchId) {
+        qb.andWhere('task.branchId = :branchId', { branchId: options.branchId });
+      }
+      if (options.projectCode && options.projectCode !== 'ALL') {
+        qb.andWhere('task.projectCode = :projectCode', { projectCode: options.projectCode });
+      }
+      if (options.priority && options.priority !== 'ALL') {
+        qb.andWhere('task.priority = :priority', { priority: options.priority });
+      }
+      if (options.status && options.status !== 'ALL') {
+        qb.andWhere('task.status = :status', { status: options.status });
+      }
+
+      if (empId && empName) {
+        qb.andWhere(
+          '(LOWER(TRIM(COALESCE(task.assignedToId, \'\'))) = :empId OR LOWER(TRIM(COALESCE(task.assignedTo, \'\'))) = :empName)',
+          { empId, empName }
+        );
+      } else if (empId) {
+        qb.andWhere('LOWER(TRIM(COALESCE(task.assignedToId, \'\'))) = :empId', { empId });
+      } else {
+        qb.andWhere('LOWER(TRIM(COALESCE(task.assignedTo, \'\'))) = :empName', { empName });
+      }
+
+      if (options.search && options.search.trim()) {
+        const q = `%${options.search.trim().toLowerCase()}%`;
+        qb.andWhere(
+          '(LOWER(task.taskName) LIKE :q OR LOWER(task.taskCode) LIKE :q OR LOWER(COALESCE(task.assignedTo, \'\')) LIKE :q OR LOWER(COALESCE(task.projectCode, \'\')) LIKE :q)',
+          { q }
+        );
+      }
+
+      qb.orderBy('task.createdAt', 'DESC');
+      return await qb.getMany();
+    }
+
     const where: FindOptionsWhere<TaskModel> = {};
 
     if (options.companyId) {
