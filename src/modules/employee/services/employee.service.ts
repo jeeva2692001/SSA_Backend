@@ -10,6 +10,7 @@ import { PerformanceReviewModel } from '../models/performance-review.model';
 import bcrypt from 'bcryptjs';
 import { UserRepository } from '../../auth/repositories/user.repository';
 import { CompanyRepository } from '../../company/repositories/company.repository';
+import { DepartmentRepository } from '../../company/repositories/department.repository';
 import { emailService } from '../../../shared/services/email.service';
 import { TaskRepository } from '../../task/repositories/task.repository';
 
@@ -61,6 +62,7 @@ export class EmployeeService {
   private performanceReviewRepository: PerformanceReviewRepository;
   private userRepository: UserRepository;
   private companyRepository: CompanyRepository;
+  private departmentRepository: DepartmentRepository;
   private taskRepository: TaskRepository;
 
   constructor() {
@@ -71,6 +73,29 @@ export class EmployeeService {
     this.performanceReviewRepository = new PerformanceReviewRepository();
     this.userRepository = new UserRepository();
     this.companyRepository = new CompanyRepository();
+    this.departmentRepository = new DepartmentRepository();
+  }
+
+  private async syncDepartmentHead(departmentName: string, employeeName: string, companyId: string) {
+    try {
+      if (!departmentName || !employeeName) return;
+      const dept = await this.departmentRepository.findByName(departmentName, companyId);
+      if (dept) {
+        const currentHead = (dept.head || '').trim();
+        if (!currentHead || currentHead.toLowerCase() === 'unassigned') {
+          dept.head = employeeName;
+          await this.departmentRepository.save(dept);
+        } else {
+          const headsList = currentHead.split(/[/,&]+/).map((h) => h.trim().toLowerCase());
+          if (!headsList.includes(employeeName.toLowerCase())) {
+            dept.head = `${currentHead} / ${employeeName}`;
+            await this.departmentRepository.save(dept);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error('[EmployeeService] Failed to sync department head:', err.message);
+    }
     this.taskRepository = new TaskRepository();
   }
 
@@ -99,9 +124,12 @@ export class EmployeeService {
     }
 
     const rawPhone = employeeData.phone ? employeeData.phone.replace(/\D/g, '') : '';
-    const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : rawPhone;
-    if (cleanPhone.length !== 10) {
-      throw new Error('Mobile Phone number must be exactly 10 digits.');
+    const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : (rawPhone.length === 11 && rawPhone.startsWith('0') ? rawPhone.slice(1) : rawPhone);
+    if (cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      throw new Error('Mobile Phone number must be 10 digits and start with 6, 7, 8, or 9.');
+    }
+    if (/^(\d)\1{9}$/.test(cleanPhone)) {
+      throw new Error('Mobile Phone number cannot consist of all identical digits (e.g. 0000000000).');
     }
     employeeData.phone = cleanPhone;
 
@@ -145,7 +173,11 @@ export class EmployeeService {
     
     const savedEmployee = await this.employeeRepository.createEmployee(employeeData);
 
-    // 1. Create or sync User Account scoped safely (fallback userId avoids collisions across companies)
+    // Sync Department Head if designated
+    if (employeeData.isDepartmentHead && savedEmployee.department) {
+      await this.syncDepartmentHead(savedEmployee.department, savedEmployee.name, companyId);
+    }
+
     const temporaryPassword = 'Pass@1234';
     const employeeUsername = savedEmployee.name.trim();
     const companyScopedUserId = `${companyId}_${savedEmployee.employeeId}`;
@@ -253,9 +285,12 @@ export class EmployeeService {
     }
     if (employeeData.phone !== undefined) {
       const rawPhone = employeeData.phone ? employeeData.phone.replace(/\D/g, '') : '';
-      const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : rawPhone;
-      if (cleanPhone.length !== 10) {
-        throw new Error('Mobile Phone number must be exactly 10 digits.');
+      const cleanPhone = rawPhone.length === 12 && rawPhone.startsWith('91') ? rawPhone.slice(2) : (rawPhone.length === 11 && rawPhone.startsWith('0') ? rawPhone.slice(1) : rawPhone);
+      if (cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
+        throw new Error('Mobile Phone number must be 10 digits and start with 6, 7, 8, or 9.');
+      }
+      if (/^(\d)\1{9}$/.test(cleanPhone)) {
+        throw new Error('Mobile Phone number cannot consist of all identical digits (e.g. 0000000000).');
       }
       employee.phone = cleanPhone;
     }
@@ -284,6 +319,13 @@ export class EmployeeService {
         throw new Error('Employee email is already registered.');
       }
       employee.email = trimmedEmail;
+    }
+
+    if (employeeData.isDepartmentHead !== undefined) {
+      employee.isDepartmentHead = employeeData.isDepartmentHead;
+      if (employee.isDepartmentHead && (employeeData.department || employee.department)) {
+        await this.syncDepartmentHead(employeeData.department || employee.department, employee.name, companyId);
+      }
     }
 
     return await this.employeeRepository.createEmployee(employee);

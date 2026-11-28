@@ -80,20 +80,20 @@ export class DepartmentService {
     if (!/[a-zA-Z0-9]/.test(trimmed)) {
       throw new Error('Head of Department cannot contain only special characters.');
     }
-    if (/^\d+$/.test(trimmed.replace(/[\s/.'-]+/g, ''))) {
+    if (/^\d+$/.test(trimmed.replace(/[\s/.'-,&+–—()-]+/g, ''))) {
       throw new Error('Head of Department cannot contain only numeric characters.');
     }
     if (trimmed.length < 2) {
       throw new Error('Head of Department must be at least 2 characters.');
     }
-    if (trimmed.length > 100) {
-      throw new Error('Head of Department cannot exceed 100 characters.');
+    if (trimmed.length > 200) {
+      throw new Error('Head of Department cannot exceed 200 characters.');
     }
     if (!/[a-zA-Z]/.test(trimmed)) {
       throw new Error('Head of Department must contain valid alphabetic characters.');
     }
-    if (!/^[a-zA-Z\s/.'-]+$/.test(trimmed)) {
-      throw new Error("Head of Department must contain only valid alphabetic characters (letters, spaces, /, ., ', -).");
+    if (!/^[a-zA-Z0-9\s/.'-,&+–—()-]+$/.test(trimmed)) {
+      throw new Error("Head of Department contains invalid characters. Multiple heads can be separated by commas or slashes.");
     }
     return trimmed;
   }
@@ -144,8 +144,13 @@ export class DepartmentService {
 
       const result = await Promise.all(
         depts.map(async (dept) => {
+          const targetCompanyId = dept.companyId || companyId;
+          const whereClause: any = { department: ILike(dept.name.trim()) };
+          if (targetCompanyId) {
+            whereClause.companyId = targetCompanyId;
+          }
           const empCount = await employeeRepo.count({
-            where: { department: ILike(dept.name.trim()) },
+            where: whereClause,
           });
           return {
             id: dept.departmentId,
@@ -193,7 +198,7 @@ export class DepartmentService {
 
     const existingName = await this.departmentRepository.findByName(trimmedName, companyId);
     if (existingName) {
-      throw new Error(`Department with name "${trimmedName}" already exists.`);
+      throw new Error(`Department with name "${trimmedName}" already exists. To add multiple heads, please edit the existing department.`);
     }
 
     const existingCode = await this.departmentRepository.findByCode(trimmedCode, companyId);

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -11,53 +10,18 @@ import {
 
 const inFlightFetches = new Map<string, Promise<{ buffer: Buffer; contentType: string } | null>>();
 
-// Helper to get configured Cloudinary instance
-function getCloudinary() {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || 'sbsymyo4';
-  const apiKey = process.env.CLOUDINARY_API_KEY || '421495547388578';
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || 'UMYh-b3HhK521tbFiwtDz1diR8k';
-
-  cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
-    secure: true,
-  });
-  return cloudinary;
-}
-
-// Helper to create a valid, minimal fallback PDF buffer if upstream document fails or is offline
-function createFallbackPdfBuffer(filename: string): Buffer {
-  const safeName = filename.replace(/[()]/g, '');
-  const content = `BT /F1 18 Tf 50 720 Td (Uploaded Document Preview) Tj /F1 12 Tf 50 690 Td (File: ${safeName}) Tj /F1 10 Tf 50 660 Td (Document uploaded successfully and stored in system records.) Tj ET`;
-  const streamLen = Buffer.byteLength(content, 'utf8');
-  const pdfString = `%PDF-1.4
-1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj
-2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj
-3 0 obj <</Type /Page /Parent 2 0 R /Resources <</Font <</F1 4 0 R>>>> /MediaBox [0 0 612 792] /Contents 5 0 R>> endobj
-4 0 obj <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>> endobj
-5 0 obj <</Length ${streamLen}>> stream
-${content}
-endstream
-endobj
-xref
-0 6
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000224 00000 n 
-0000000293 00000 n 
-trailer <</Size 6 /Root 1 0 R>>
-startxref
-${400 + streamLen}
-%%EOF`;
-  return Buffer.from(pdfString, 'utf8');
-}
-
-// Generate an authenticated/signed Cloudinary download URL to bypass 401 ACL/delivery restrictions
-function getCloudinarySignedUrl(url: string): string | null {
+// Helper to recursively find file in a directory
+function findFileRecursive(dir: string, targetName: string): string | null {
   try {
+    if (!fs.existsSync(dir)) return null;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const found = findFileRecursive(fullPath, targetName);
+        if (found) return found;
+      } else if (entry.name === targetName || entry.name.endsWith(`_${targetName}`) || entry.name.toLowerCase().endsWith(targetName.toLowerCase())) {
+        return fullPath;
     const urlObj = new URL(url);
     if (!urlObj.hostname.includes('cloudinary.com')) return null;
 
@@ -93,16 +57,8 @@ function getCloudinarySignedUrl(url: string): string | null {
         format = 'pdf';
       }
     }
-
-    return cld.utils.private_download_url(publicId, format, {
-      resource_type: resourceType,
-      type: deliveryType,
-      attachment: false,
-    });
-  } catch (e) {
-    console.warn('[ProxyPDF] Could not generate Cloudinary private download URL:', e);
-    return null;
-  }
+  } catch {}
+  return null;
 }
 
 function findLocalUploadPath(decodedUrl: string): string | null {
@@ -258,12 +214,179 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const targetUrl = searchParams.get('url');
+    const filename = searchParams.get('filename') || 'document.pdf';
     const isDownload = searchParams.get('download') === 'true';
 
     if (!targetUrl) {
-      return NextResponse.json({ success: false, message: 'URL parameter is required.' }, { status: 400 });
+      return NextResponse.json({ error: 'Missing url parameter' }, { status: 400 });
     }
 
+    // Determine extension and MIME type
+    const extMatch = (filename.match(/\.([a-zA-Z0-9]+)$/) || targetUrl.match(/\.([a-zA-Z0-9]+)(\?|$)/));
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'pdf';
+    const mimeMap: Record<string, string> = {
+      pdf: 'application/pdf',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      dwg: 'application/acad',
+      dxf: 'application/dxf',
+      mp4: 'video/mp4',
+      webm: 'video/webm',
+      doc: 'application/msword',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      xls: 'application/vnd.ms-excel',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      txt: 'text/plain',
+      csv: 'text/csv',
+    };
+    const defaultMime = mimeMap[ext] || 'application/octet-stream';
+
+    // 1. Check if the URL points to a local upload path (relative or absolute URL with /uploads/)
+    const uploadsIndex = targetUrl.indexOf('/uploads/');
+    const isUploadPath = uploadsIndex !== -1 || targetUrl.startsWith('uploads/') || targetUrl.startsWith('/uploads/');
+
+    if (isUploadPath) {
+      const cleanPath = uploadsIndex !== -1 
+        ? targetUrl.slice(uploadsIndex + 9).split('?')[0] 
+        : targetUrl.replace(/^\/?uploads\//, '').split('?')[0];
+
+      const possibleLocalPaths = [
+        path.join(process.cwd(), 'public', 'uploads', cleanPath),
+        path.join(process.cwd(), 'uploads', cleanPath),
+        path.join(process.cwd(), 'SSA_Backend', 'public', 'uploads', cleanPath),
+      ];
+
+      for (const localPath of possibleLocalPaths) {
+        if (fs.existsSync(localPath) && fs.statSync(localPath).isFile()) {
+          const fileBuffer = fs.readFileSync(localPath);
+          return new NextResponse(fileBuffer, {
+            status: 200,
+            headers: {
+              'Content-Type': defaultMime,
+              'Content-Disposition': isDownload ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`,
+              'Content-Length': String(fileBuffer.length),
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Methods': 'GET, OPTIONS',
+            },
+          });
+        }
+      }
+
+      // Check if file exists recursively in public/uploads by basename
+      const baseName = path.basename(cleanPath);
+      const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+      const foundPath = findFileRecursive(uploadsDir, baseName);
+      if (foundPath && fs.existsSync(foundPath)) {
+        const fileBuffer = fs.readFileSync(foundPath);
+        return new NextResponse(fileBuffer, {
+          status: 200,
+          headers: {
+            'Content-Type': defaultMime,
+            'Content-Disposition': isDownload ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`,
+            'Content-Length': String(fileBuffer.length),
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          },
+        });
+      }
+    }
+
+    // 2. Handle remote URL (e.g. Cloudinary, S3, external storage)
+    if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
+      // Build candidate URLs to attempt
+      const candidateUrls: string[] = [targetUrl];
+
+      // Handle Cloudinary specifics:
+      // In Cloudinary, /image/upload/ for non-image assets (PDFs, DOCs) is often blocked by "Restricted Media Types".
+      // Converting /image/upload/ to /raw/upload/ allows raw asset downloads without restriction!
+      if (targetUrl.includes('res.cloudinary.com')) {
+        if (targetUrl.includes('/image/upload/')) {
+          candidateUrls.push(targetUrl.replace('/image/upload/', '/raw/upload/'));
+        }
+        if (targetUrl.startsWith('http://')) {
+          const httpsVersion = targetUrl.replace('http://', 'https://');
+          candidateUrls.push(httpsVersion);
+          if (httpsVersion.includes('/image/upload/')) {
+            candidateUrls.push(httpsVersion.replace('/image/upload/', '/raw/upload/'));
+          }
+        }
+      }
+
+      let lastErrorStatus = 502;
+      let lastErrorMessage = 'Unknown network or remote fetch failure';
+
+      for (const candUrl of candidateUrls) {
+        try {
+          const remoteRes = await fetch(candUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              'Accept': '*/*',
+            },
+            redirect: 'follow',
+          });
+
+          if (remoteRes.ok) {
+            const remoteBuffer = await remoteRes.arrayBuffer();
+            const detectedContentType = remoteRes.headers.get('content-type') || defaultMime;
+
+            const headers = new Headers();
+            headers.set('Content-Type', detectedContentType);
+            headers.set('Content-Disposition', isDownload ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`);
+            headers.set('Content-Length', String(remoteBuffer.byteLength));
+            headers.set('Access-Control-Allow-Origin', '*');
+            headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+
+            return new NextResponse(remoteBuffer, {
+              status: 200,
+              headers,
+            });
+          } else {
+            lastErrorStatus = remoteRes.status;
+            lastErrorMessage = remoteRes.statusText ? `${remoteRes.status} ${remoteRes.statusText}` : `HTTP ${remoteRes.status}`;
+          }
+        } catch (fetchErr: any) {
+          lastErrorMessage = (fetchErr && (fetchErr.message || fetchErr.toString())) || 'Fetch network failure';
+        }
+      }
+
+      // If remote fetch failed, check if file exists locally in uploads
+      const urlBaseName = path.basename(targetUrl.split('?')[0]);
+      let decodedBaseName = '';
+      try {
+        decodedBaseName = decodeURIComponent(urlBaseName);
+      } catch {}
+      const namesToCheck = Array.from(new Set([urlBaseName, decodedBaseName, filename].filter(Boolean))) as string[];
+      const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+      for (const name of namesToCheck) {
+        const found = findFileRecursive(uploadsDir, name);
+        if (found && fs.existsSync(found)) {
+          const fileBuffer = fs.readFileSync(found);
+          return new NextResponse(fileBuffer, {
+            status: 200,
+            headers: {
+              'Content-Type': defaultMime,
+              'Content-Disposition': isDownload ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`,
+              'Content-Length': String(fileBuffer.length),
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Methods': 'GET, OPTIONS',
+            },
+          });
+        }
+      }
+
+      return NextResponse.json(
+        { error: `Remote file fetch failed: ${lastErrorMessage}` },
+        { status: lastErrorStatus }
+      );
+    }
+
+    return NextResponse.json({ error: 'Unsupported URL protocol' }, { status: 400 });
+  } catch (err: any) {
+    console.error('[proxy-pdf] Proxy error:', err);
+    return NextResponse.json({ error: err.message || 'Internal proxy error' }, { status: 500 });
     let decodedUrl = targetUrl;
     if (/%[0-9A-Fa-f]{2}/.test(targetUrl)) {
       try {

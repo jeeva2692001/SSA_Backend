@@ -39,6 +39,9 @@ export class EmployeeModel {
   @Column({ type: 'varchar', nullable: true })
   branchId?: string;
 
+  @Column({ type: 'boolean', default: false, nullable: true })
+  isDepartmentHead?: boolean;
+
   @CreateDateColumn()
   createdAt!: Date;
 

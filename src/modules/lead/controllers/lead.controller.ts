@@ -11,9 +11,11 @@ export class LeadController {
     this.rbacService = new RbacService();
   }
 
-  async getCategories(req: NextRequest) {
+  async getCategories(req: NextRequest, user?: any) {
     try {
-      const categories = await this.leadService.getCategories();
+      const { searchParams } = new URL(req.url);
+      const companyId = searchParams.get('companyId') || user?.companyId;
+      const categories = await this.leadService.getCategories(companyId);
       return NextResponse.json({ success: true, data: categories });
     } catch (err: any) {
       return NextResponse.json({ success: false, message: err.message }, { status: 500 });
@@ -23,7 +25,8 @@ export class LeadController {
   async createCategory(req: NextRequest, user: any) {
     try {
       const body = await req.json();
-      const category = await this.leadService.createCategory(body, user.role);
+      const companyId = user?.companyId || body.companyId;
+      const category = await this.leadService.createCategory(body, user.role, companyId);
       return NextResponse.json({ success: true, data: category }, { status: 201 });
     } catch (err: any) {
       const status = err.message.includes('Unauthorized') ? 403 : 400;
@@ -53,11 +56,12 @@ export class LeadController {
   }
 
   // ── Tagline Controller Methods ──────────────────────────────────────────────
-  async getTaglines(req: NextRequest) {
+  async getTaglines(req: NextRequest, user?: any) {
     try {
       const { searchParams } = new URL(req.url);
       const categoryIdStr = searchParams.get('categoryId');
       const categoryCode = searchParams.get('categoryCode') || undefined;
+      const companyId = searchParams.get('companyId') || user?.companyId;
       let categoryId: number | undefined = undefined;
       if (categoryIdStr !== null && categoryIdStr !== '') {
         categoryId = Number(categoryIdStr);
@@ -66,7 +70,7 @@ export class LeadController {
         }
       }
 
-      const taglines = await this.leadService.getTaglines(categoryId, categoryCode);
+      const taglines = await this.leadService.getTaglines(categoryId, categoryCode, companyId);
       return NextResponse.json({ success: true, data: taglines });
     } catch (err: any) {
       return NextResponse.json({ success: false, message: err.message }, { status: 500 });
@@ -76,7 +80,8 @@ export class LeadController {
   async createTagline(req: NextRequest, user: any) {
     try {
       const body = await req.json();
-      const tagline = await this.leadService.createTagline(body, user.role);
+      const companyId = user?.companyId || body.companyId;
+      const tagline = await this.leadService.createTagline(body, user.role, companyId);
       return NextResponse.json({ success: true, data: tagline }, { status: 201 });
     } catch (err: any) {
       const status = err.message.includes('Unauthorized') ? 403 : 400;
@@ -117,10 +122,11 @@ export class LeadController {
     }
   }
 
-  async getTemplateFields(req: NextRequest) {
+  async getTemplateFields(req: NextRequest, user?: any) {
     try {
       const { searchParams } = new URL(req.url);
       const categoryIdStr = searchParams.get('categoryId');
+      const companyId = searchParams.get('companyId') || user?.companyId;
       if (!categoryIdStr) {
         return NextResponse.json({ success: false, message: 'categoryId query parameter is required.' }, { status: 400 });
       }
@@ -129,7 +135,7 @@ export class LeadController {
         return NextResponse.json({ success: false, message: 'Invalid categoryId.' }, { status: 400 });
       }
 
-      const fields = await this.leadService.getTemplateFields(categoryId);
+      const fields = await this.leadService.getTemplateFields(categoryId, companyId);
       return NextResponse.json({ success: true, data: fields });
     } catch (err: any) {
       return NextResponse.json({ success: false, message: err.message }, { status: 500 });
@@ -139,7 +145,8 @@ export class LeadController {
   async createTemplateField(req: NextRequest, user: any) {
     try {
       const body = await req.json();
-      const field = await this.leadService.createTemplateField(body, user.role);
+      const companyId = user?.companyId || body.companyId;
+      const field = await this.leadService.createTemplateField(body, user.role, companyId);
       return NextResponse.json({ success: true, data: field }, { status: 201 });
     } catch (err: any) {
       const status = err.message.includes('Unauthorized') ? 403 : 400;
