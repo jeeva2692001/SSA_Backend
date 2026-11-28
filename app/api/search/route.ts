@@ -7,6 +7,7 @@ import { ProjectModel } from '../../../src/modules/project/models/project.model'
 import { ClientModel } from '../../../src/modules/client/models/client.model';
 import { EmployeeModel } from '../../../src/modules/employee/models/employee.model';
 import { ProjectFileModel } from '../../../src/modules/project/models/project-file.model';
+import { ProjectService } from '../../../src/modules/project/services/project.service';
 
 function matchesQuery(fields: (string | undefined | null)[], qLower: string, tokens: string[]): boolean {
   const combined = fields.filter(Boolean).join(' ').toLowerCase();
@@ -58,13 +59,18 @@ export async function GET(req: NextRequest) {
       const employeeRepo = ds.getRepository(EmployeeModel);
       const fileRepo = ds.getRepository(ProjectFileModel);
 
-      const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : user.id);
+      const isClientUser = String(user?.role || '').trim().toLowerCase() === 'client';
+      const companyId = user.companyId || (user.role === 'Super Admin' || isClientUser ? undefined : user.id);
       const branchId = user.branchId;
 
       // 1. Search Projects First (to build allowed project map)
       const projectWhere: any = {};
       if (companyId) projectWhere.companyId = companyId;
-      const allProjects = await projectRepo.find({ where: projectWhere });
+      let allProjects = await projectRepo.find({ where: projectWhere });
+      if (isClientUser || (user && !['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'].includes(user.role))) {
+        const projectService = new ProjectService();
+        allProjects = await projectService.filterProjectsForUser(allProjects, user);
+      }
       const allowedProjectIds = new Set(allProjects.map(p => p.id));
       const projectMap = new Map(allProjects.map(p => [p.id, p]));
 
@@ -106,7 +112,9 @@ export async function GET(req: NextRequest) {
       const matchingDrawings = allDrawings
         .filter((d: DrawingModel) => {
           const proj = d.project || (d.projectId ? projectMap.get(d.projectId) : undefined);
-          if (companyId && d.projectId && !allowedProjectIds.has(d.projectId) && d.project?.companyId !== companyId) {
+          if (isClientUser) {
+            if (!d.projectId || !allowedProjectIds.has(d.projectId)) return false;
+          } else if (companyId && d.projectId && !allowedProjectIds.has(d.projectId) && d.project?.companyId !== companyId) {
             return false;
           }
 
@@ -157,7 +165,9 @@ export async function GET(req: NextRequest) {
         const allFiles = await fileRepo.find();
         matchingFiles = allFiles
           .filter((f: ProjectFileModel) => {
-            if (companyId && f.projectId && !allowedProjectIds.has(f.projectId)) {
+            if (isClientUser) {
+              if (!f.projectId || !allowedProjectIds.has(f.projectId)) return false;
+            } else if (companyId && f.projectId && !allowedProjectIds.has(f.projectId)) {
               return false;
             }
             return matchesQuery(
@@ -186,97 +196,106 @@ export async function GET(req: NextRequest) {
         console.warn('File search skipped or table not initialized:', fileErr);
       }
 
-      // 4. Search Leads
-      const leadWhere: any = {};
-      if (companyId) leadWhere.companyId = companyId;
-      if (branchId) leadWhere.branchId = branchId;
-      const allLeads = await leadRepo.find({ where: leadWhere });
-      const matchingLeads = allLeads
-        .filter((l: LeadModel) => {
-          return matchesQuery(
-            [
-              l.leadId,
-              l.leadTitle,
-              l.company,
-              l.contactPerson,
-              l.email,
-              l.mobile,
-              l.projectType,
-              l.status,
-              (l as any).city,
-              (l as any).location,
-              (l as any).requirements,
-              (l as any).scope,
-              (l as any).notes
-            ],
-            qLower,
-            tokens
-          );
-        })
-        .slice(0, 8)
-        .map((l: LeadModel) => ({
-          id: String(l.id),
-          type: 'lead' as const,
-          title: l.leadTitle || l.company || l.leadId,
-          subtitle: `${l.leadId} • ${l.contactPerson || l.company || 'Lead'} • ${l.projectType || 'General'}`,
-          status: l.status || 'Lead',
-          url: `/crm/leads`
-        }));
+      // 4. Search Leads (hidden for Client users)
+      let matchingLeads: any[] = [];
+      if (!isClientUser) {
+        const leadWhere: any = {};
+        if (companyId) leadWhere.companyId = companyId;
+        if (branchId) leadWhere.branchId = branchId;
+        const allLeads = await leadRepo.find({ where: leadWhere });
+        matchingLeads = allLeads
+          .filter((l: LeadModel) => {
+            return matchesQuery(
+              [
+                l.leadId,
+                l.leadTitle,
+                l.company,
+                l.contactPerson,
+                l.email,
+                l.mobile,
+                l.projectType,
+                l.status,
+                (l as any).city,
+                (l as any).location,
+                (l as any).requirements,
+                (l as any).scope,
+                (l as any).notes
+              ],
+              qLower,
+              tokens
+            );
+          })
+          .slice(0, 8)
+          .map((l: LeadModel) => ({
+            id: String(l.id),
+            type: 'lead' as const,
+            title: l.leadTitle || l.company || l.leadId,
+            subtitle: `${l.leadId} • ${l.contactPerson || l.company || 'Lead'} • ${l.projectType || 'General'}`,
+            status: l.status || 'Lead',
+            url: `/crm/leads`
+          }));
+      }
 
-      // 5. Search Clients
-      const clientWhere: any = {};
-      if (companyId) clientWhere.companyId = companyId;
-      if (branchId) clientWhere.branchId = branchId;
-      const allClients = await clientRepo.find({ where: clientWhere });
-      const matchingClients = allClients
-        .filter((c: ClientModel) => {
-          return matchesQuery(
-            [
-              c.clientCode,
-              c.clientName,
-              c.company,
-              c.contactPerson,
-              c.email,
-              c.mobile,
-              c.alternatePhone,
-              c.city,
-              c.address
-            ],
-            qLower,
-            tokens
-          );
-        })
-        .slice(0, 8)
-        .map((c: ClientModel) => ({
-          id: c.id,
-          type: 'client' as const,
-          title: c.clientName || c.company || c.clientCode,
-          subtitle: `${c.clientCode} • ${c.company || c.email || c.city || 'Client'}`,
-          status: c.status || 'Active',
-          url: `/crm/clients`
-        }));
+      // 5. Search Clients (hidden for Client users)
+      let matchingClients: any[] = [];
+      if (!isClientUser) {
+        const clientWhere: any = {};
+        if (companyId) clientWhere.companyId = companyId;
+        if (branchId) clientWhere.branchId = branchId;
+        const allClients = await clientRepo.find({ where: clientWhere });
+        matchingClients = allClients
+          .filter((c: ClientModel) => {
+            return matchesQuery(
+              [
+                c.clientCode,
+                c.clientName,
+                c.company,
+                c.contactPerson,
+                c.email,
+                c.mobile,
+                c.alternatePhone,
+                c.city,
+                c.address
+              ],
+              qLower,
+              tokens
+            );
+          })
+          .slice(0, 8)
+          .map((c: ClientModel) => ({
+            id: c.id,
+            type: 'client' as const,
+            title: c.clientName || c.company || c.clientCode,
+            subtitle: `${c.clientCode} • ${c.company || c.email || c.city || 'Client'}`,
+            status: c.status || 'Active',
+            url: `/crm/clients`
+          }));
+      }
 
-      // 6. Search Employees
-      const employeeWhere: any = {};
-      if (branchId) employeeWhere.branchId = branchId;
-      const allEmployees = await employeeRepo.find({ where: employeeWhere });
-      const matchingEmployees = allEmployees
-        .filter((e: EmployeeModel) => {
-          return matchesQuery(
-            [e.employeeId, e.name, e.email, e.phone, e.department, e.designation],
-            qLower,
-            tokens
-          );
-        })
-        .slice(0, 8)
-        .map((e: EmployeeModel) => ({
-          id: String(e.id),
-          type: 'employee' as const,
-          title: e.name,
-          subtitle: `${e.employeeId} • ${e.designation} (${e.department})`,
-          status: e.status || 'Active',
-          url: `/employees/list`
-        }));
+      // 6. Search Employees (hidden for Client users)
+      let matchingEmployees: any[] = [];
+      if (!isClientUser) {
+        const employeeWhere: any = {};
+        if (branchId) employeeWhere.branchId = branchId;
+        const allEmployees = await employeeRepo.find({ where: employeeWhere });
+        matchingEmployees = allEmployees
+          .filter((e: EmployeeModel) => {
+            return matchesQuery(
+              [e.employeeId, e.name, e.email, e.phone, e.department, e.designation],
+              qLower,
+              tokens
+            );
+          })
+          .slice(0, 8)
+          .map((e: EmployeeModel) => ({
+            id: String(e.id),
+            type: 'employee' as const,
+            title: e.name,
+            subtitle: `${e.employeeId} • ${e.designation} (${e.department})`,
+            status: e.status || 'Active',
+            url: `/employees/list`
+          }));
+      }
 
       // Combine drawings and matching file records under drawing/files
       const combinedDrawings = [...matchingDrawings, ...matchingFiles];

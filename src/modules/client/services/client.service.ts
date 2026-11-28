@@ -1,5 +1,10 @@
 import { ClientRepository } from '../repositories/client.repository';
 import { ClientModel } from '../models/client.model';
+import { getDataSource } from '../../../shared/config/data-source';
+import { ProjectModel } from '../../project/models/project.model';
+import { LeadModel } from '../../lead/models/lead.model';
+import { InvoiceModel } from '../../billing/models/invoice.model';
+import { UserModel } from '../../auth/models/user.model';
 
 export class ClientService {
   private clientRepo: ClientRepository;
@@ -304,7 +309,7 @@ export class ClientService {
 
     if (data.mobile && data.mobile.trim() && data.mobile.trim() !== existing.mobile) {
       const cleanMobile = data.mobile.trim();
-      const duplicate = await this.clientRepo.findByMobile(cleanMobile, userContext.companyId);
+      const duplicate = await this.clientRepo.findByMobile(cleanMobile, existing.companyId || userContext.companyId);
       if (duplicate && duplicate.id !== id) {
         throw new Error(`A client with mobile number "${cleanMobile}" already exists in the system (${duplicate.clientName} - ${duplicate.clientCode || 'Existing'}).`);
       }
@@ -312,7 +317,7 @@ export class ClientService {
 
     if (data.email && data.email.trim() && data.email.trim().toLowerCase() !== (existing.email || '').toLowerCase()) {
       const cleanEmail = data.email.trim();
-      const duplicate = await this.clientRepo.findByEmail(cleanEmail, userContext.companyId);
+      const duplicate = await this.clientRepo.findByEmail(cleanEmail, existing.companyId || userContext.companyId);
       if (duplicate && duplicate.id !== id) {
         throw new Error(`A client with email address "${cleanEmail}" already exists in the system (${duplicate.clientName} - ${duplicate.clientCode || 'Existing'}).`);
       }
@@ -383,7 +388,172 @@ export class ClientService {
         console.warn('[ClientService] Note syncing allowClientDownload to projects:', pErr);
       }
     }
+
+    if (
+      updated &&
+      (data.clientName !== undefined ||
+        data.contactPerson !== undefined ||
+        data.company !== undefined ||
+        data.email !== undefined ||
+        data.mobile !== undefined)
+    ) {
+      await this.syncClientProfileToRelatedRecords(existing, updated);
+    }
+
     return updated!;
+  }
+
+  /**
+   * Propagates updated client name, contact person, company, email, and mobile
+   * to linked projects (clientName + teamMembers), leads, invoices, and Client login users.
+   */
+  private async syncClientProfileToRelatedRecords(existing: ClientModel, updated: ClientModel): Promise<void> {
+    const nextDisplayName = (updated.clientName || updated.contactPerson || updated.company || existing.clientName || '').trim();
+    const oldDisplayNames = new Set(
+      [existing.clientName, existing.contactPerson, existing.company]
+        .filter((v): v is string => Boolean(v && v.trim()))
+        .map(v => v.trim().toLowerCase())
+    );
+    const oldEmailLower = (existing.email || '').trim().toLowerCase();
+    const newEmailTrimmed = (updated.email || '').trim();
+    const newEmailLower = newEmailTrimmed.toLowerCase();
+
+    try {
+      const ds = await getDataSource();
+
+      // 1. Sync linked Projects (clientName, missing clientId, and Client entry inside teamMembers)
+      const projectRepo = ds.getRepository(ProjectModel);
+      const projectsById = await projectRepo.find({ where: { clientId: updated.id } });
+      const projectMap = new Map<string, ProjectModel>(projectsById.map(p => [p.id, p]));
+
+      if (oldDisplayNames.size > 0) {
+        const legacyQuery = projectRepo.createQueryBuilder('p')
+          .where('p.clientId IS NULL')
+          .andWhere('LOWER(TRIM(COALESCE(p.clientName, \'\'))) IN (:...names)', {
+            names: Array.from(oldDisplayNames)
+          });
+        if (updated.companyId) {
+          legacyQuery.andWhere('p.companyId = :companyId', { companyId: updated.companyId });
+        }
+        const legacyProjects = await legacyQuery.getMany();
+        for (const lp of legacyProjects) {
+          if (!projectMap.has(lp.id)) {
+            projectMap.set(lp.id, lp);
+          }
+        }
+      }
+
+      for (const p of projectMap.values()) {
+        const updates: Partial<ProjectModel> = {};
+        if (!p.clientId) {
+          updates.clientId = updated.id;
+        }
+        if (nextDisplayName && p.clientName !== nextDisplayName) {
+          updates.clientName = nextDisplayName;
+        }
+        if (p.teamMembers) {
+          try {
+            const members = typeof p.teamMembers === 'string' ? JSON.parse(p.teamMembers) : p.teamMembers;
+            if (Array.isArray(members)) {
+              let teamChanged = false;
+              const updatedMembers = members.map((m: any) => {
+                if ((m.role || '').trim() !== 'Client') return m;
+                const mEmail = String(m.email || '').trim().toLowerCase();
+                const matchesOldOrCurrentEmail = !oldEmailLower || !mEmail || mEmail === oldEmailLower || mEmail === newEmailLower;
+                if (!matchesOldOrCurrentEmail && p.clientId !== updated.id) return m;
+
+                const nextMember = {
+                  ...m,
+                  name: nextDisplayName || m.name,
+                  email: newEmailTrimmed || m.email,
+                  phone: updated.mobile || m.phone,
+                  designation: updated.company ? `${updated.company} Representative` : m.designation
+                };
+                if (
+                  nextMember.name !== m.name ||
+                  nextMember.email !== m.email ||
+                  nextMember.phone !== m.phone ||
+                  nextMember.designation !== m.designation
+                ) {
+                  teamChanged = true;
+                }
+                return nextMember;
+              });
+              if (teamChanged) {
+                updates.teamMembers = JSON.stringify(updatedMembers);
+              }
+            }
+          } catch {
+            // Keep existing teamMembers if malformed JSON
+          }
+        }
+
+        if (Object.keys(updates).length > 0) {
+          await projectRepo.update(p.id, updates);
+        }
+      }
+
+      // 2. Sync linked Leads
+      const leadRepo = ds.getRepository(LeadModel);
+      const leadUpdates: Partial<LeadModel> = {};
+      if (nextDisplayName) leadUpdates.clientName = nextDisplayName;
+      if (updated.contactPerson !== undefined) leadUpdates.contactPerson = updated.contactPerson;
+      if (updated.company !== undefined) leadUpdates.company = updated.company;
+      if (newEmailTrimmed) leadUpdates.email = newEmailTrimmed;
+      if (updated.mobile) leadUpdates.mobile = updated.mobile;
+      if (Object.keys(leadUpdates).length > 0) {
+        await leadRepo.update({ clientId: updated.id }, leadUpdates);
+      }
+
+      // 3. Sync linked Invoices
+      if (nextDisplayName) {
+        const invoiceRepo = ds.getRepository(InvoiceModel);
+        await invoiceRepo.update({ clientId: updated.id }, { clientName: nextDisplayName });
+      }
+
+      // 4. Sync Client login User account (matched strictly by email, never by display name)
+      const userRepo = ds.getRepository(UserModel);
+      let clientUser: UserModel | null = null;
+      if (oldEmailLower) {
+        clientUser = await userRepo.createQueryBuilder('u')
+          .where('u.role = :role', { role: 'Client' })
+          .andWhere('LOWER(TRIM(u.email)) = :email', { email: oldEmailLower })
+          .getOne();
+      }
+      if (!clientUser && newEmailLower && newEmailLower !== oldEmailLower) {
+        clientUser = await userRepo.createQueryBuilder('u')
+          .where('u.role = :role', { role: 'Client' })
+          .andWhere('LOWER(TRIM(u.email)) = :email', { email: newEmailLower })
+          .getOne();
+      }
+
+      if (clientUser) {
+        let userChanged = false;
+        if (nextDisplayName && clientUser.name !== nextDisplayName) {
+          clientUser.name = nextDisplayName;
+          userChanged = true;
+        }
+        if (updated.mobile && clientUser.phone !== updated.mobile) {
+          clientUser.phone = updated.mobile;
+          userChanged = true;
+        }
+        if (newEmailLower && newEmailLower !== (clientUser.email || '').trim().toLowerCase()) {
+          const emailTaken = await userRepo.createQueryBuilder('u')
+            .where('LOWER(TRIM(u.email)) = :email', { email: newEmailLower })
+            .andWhere('u.id != :id', { id: clientUser.id })
+            .getOne();
+          if (!emailTaken) {
+            clientUser.email = newEmailTrimmed;
+            userChanged = true;
+          }
+        }
+        if (userChanged) {
+          await userRepo.save(clientUser);
+        }
+      }
+    } catch (syncErr) {
+      console.warn('[ClientService] Failed syncing client profile to related records:', syncErr);
+    }
   }
 
   async deleteClient(id: string): Promise<boolean> {
