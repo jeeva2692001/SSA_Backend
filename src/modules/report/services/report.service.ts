@@ -11,6 +11,38 @@ import { MilestoneModel } from '../../project/models/milestone.model';
 import { VendorModel } from '../../vendor/models/vendor.model';
 
 export class ReportService {
+  private isDateInFiscalPeriod(dateStr?: string | null, fiscalYear?: string): boolean {
+    if (!fiscalYear || fiscalYear === 'All Periods') return true;
+    if (!dateStr || dateStr === '-') return false;
+
+    const parsed = new Date(dateStr);
+    if (isNaN(parsed.getTime())) return false;
+
+    const now = new Date();
+    if (fiscalYear === 'Last 30 Days') {
+      const start = new Date(now);
+      start.setDate(start.getDate() - 30);
+      start.setHours(0, 0, 0, 0);
+      return parsed >= start && parsed <= now;
+    }
+
+    if (fiscalYear === 'Last 6 Months') {
+      const start = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+      return parsed >= start && parsed <= now;
+    }
+
+    const fyMatch = fiscalYear.match(/FY\s*(\d{4})\s*-\s*(\d{4})/i);
+    if (fyMatch) {
+      const startYear = parseInt(fyMatch[1], 10);
+      const endYear = parseInt(fyMatch[2], 10);
+      const fyStart = new Date(startYear, 3, 1); // Apr 1
+      const fyEnd = new Date(endYear, 2, 31, 23, 59, 59, 999); // Mar 31
+      return parsed >= fyStart && parsed <= fyEnd;
+    }
+
+    return true;
+  }
+
   // 1. REVENUE AND FINANCIAL REPORT (Original Data Only - Deduplicated)
   async getRevenueReport(companyId?: string, branchId?: string | null, fiscalYear?: string) {
     const ds = await getDataSource();
@@ -25,7 +57,7 @@ export class ReportService {
       order: { issueDate: 'DESC' }
     });
 
-    // Strict deduplication by ID and invoiceNumber
+    // Strict deduplication by ID and invoiceNumber + fiscal period filter
     const invoices: InvoiceModel[] = [];
     const seenInvIds = new Set<string>();
     const seenInvNums = new Set<string>();
@@ -37,6 +69,7 @@ export class ReportService {
       if (numKey && seenInvNums.has(numKey)) continue;
       seenInvIds.add(idKey);
       if (numKey) seenInvNums.add(numKey);
+      if (!this.isDateInFiscalPeriod(inv.issueDate, fiscalYear)) continue;
       invoices.push(inv);
     }
 
@@ -100,10 +133,19 @@ export class ReportService {
     // Monthly analytics calculated strictly from real invoices
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const now = new Date();
+    let trendAnchor = now;
+    const fyTrendMatch = fiscalYear?.match(/FY\s*(\d{4})\s*-\s*(\d{4})/i);
+    if (fyTrendMatch) {
+      const endYear = parseInt(fyTrendMatch[2], 10);
+      const fyEnd = new Date(endYear, 2, 1); // Mar of fiscal end year
+      if (fyEnd < now) {
+        trendAnchor = fyEnd;
+      }
+    }
     const monthlyTrend: Array<{ month: string; billing: number; collection: number; pipeline: number }> = [];
 
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const d = new Date(trendAnchor.getFullYear(), trendAnchor.getMonth() - i, 1);
       const yearMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const label = monthNames[d.getMonth()];
 
@@ -696,7 +738,7 @@ export class ReportService {
   }
 
   // 5. PROJECT MILESTONES REPORT (Original Data Only - Deduplicated)
-  async getProjectMilestonesReport(companyId?: string, branchId?: string | null) {
+  async getProjectMilestonesReport(companyId?: string, _branchId?: string | null) {
     const ds = await getDataSource();
     const projectRepo = ds.getRepository(ProjectModel);
     const milestoneRepo = ds.getRepository(MilestoneModel);
@@ -843,8 +885,10 @@ export class ReportService {
 
     for (const v of rawVendors) {
       const idKey = String(v.id);
-      const codeKey = (v.vendorCode || '').trim().toUpperCase();
-      const nameKey = (v.vendorName || '').trim().toLowerCase();
+      const rawCode = (v.vendorCode || '').trim().toUpperCase();
+      const rawName = (v.vendorName || '').trim().toLowerCase();
+      const codeKey = rawCode ? `${v.companyId || ''}:${rawCode}` : '';
+      const nameKey = rawName ? `${v.companyId || ''}:${rawName}` : '';
       if (seenVendorIds.has(idKey)) continue;
       if (codeKey && seenVendorCodes.has(codeKey)) continue;
       if (nameKey && seenVendorNames.has(nameKey)) continue;
