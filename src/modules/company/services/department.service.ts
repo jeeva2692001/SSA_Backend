@@ -144,7 +144,7 @@ export class DepartmentService {
 
       const result = await Promise.all(
         depts.map(async (dept) => {
-          const targetCompanyId = dept.companyId || companyId;
+          const targetCompanyId = companyId || dept.companyId;
           const whereClause: any = { department: ILike(dept.name.trim()) };
           if (targetCompanyId) {
             whereClause.companyId = targetCompanyId;
