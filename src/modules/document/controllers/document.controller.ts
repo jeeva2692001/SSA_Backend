@@ -1,15 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DocumentService } from '../services/document.service';
+import { ProjectService } from '../../project/services/project.service';
 import { RbacService } from '../../rbac/services/rbac.service';
 
 export class DocumentController {
   private documentService = new DocumentService();
+  private projectService = new ProjectService();
   private rbacService = new RbacService();
 
   private async ensurePermission(
     user: any,
     permission: 'Create' | 'Read' | 'Update' | 'Delete' | 'Approve' | 'Export'
   ): Promise<NextResponse | null> {
+    if ((user?.role || '').trim() === 'Client' && permission !== 'Read') {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Access Denied: Clients have read-only access to Document Control.',
+        },
+        { status: 403 }
+      );
+    }
     const allowed = await this.rbacService.checkUserPermission(user, permission);
     if (!allowed) {
       return NextResponse.json(
@@ -21,6 +32,29 @@ export class DocumentController {
       );
     }
     return null;
+  }
+
+  private async filterRecordsForClient<T extends { project?: string | null }>(
+    records: T[],
+    user: any,
+    companyId?: string
+  ): Promise<T[]> {
+    if ((user?.role || '').trim() !== 'Client') return records;
+
+    const allowedProjects = await this.projectService.getAllProjects(companyId, user);
+    if (allowedProjects.length === 0) return [];
+
+    const allowedTokens = new Set<string>();
+    for (const p of allowedProjects) {
+      if (p.id) allowedTokens.add(String(p.id).trim().toLowerCase());
+      if (p.projectCode) allowedTokens.add(String(p.projectCode).trim().toLowerCase());
+      if (p.projectName) allowedTokens.add(String(p.projectName).trim().toLowerCase());
+    }
+
+    return records.filter((rec) => {
+      const proj = String(rec.project || '').trim().toLowerCase();
+      return Boolean(proj && allowedTokens.has(proj));
+    });
   }
 
   private getCompanyId(user: any, searchParams?: URLSearchParams): string | undefined {
@@ -69,7 +103,8 @@ export class DocumentController {
       const { searchParams } = new URL(req.url);
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
-      const briefs = await this.documentService.getAllBriefs(companyId, project);
+      const rawBriefs = await this.documentService.getAllBriefs(companyId, project);
+      const briefs = await this.filterRecordsForClient(rawBriefs, user, companyId);
       return NextResponse.json({ success: true, data: briefs });
     } catch (err: any) {
       console.error('[DocumentController] getBriefs error:', err);
@@ -171,7 +206,8 @@ export class DocumentController {
       const { searchParams } = new URL(req.url);
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
-      const moms = await this.documentService.getAllMoms(companyId, project);
+      const rawMoms = await this.documentService.getAllMoms(companyId, project);
+      const moms = await this.filterRecordsForClient(rawMoms, user, companyId);
       return NextResponse.json({ success: true, data: moms });
     } catch (err: any) {
       console.error('[DocumentController] getMoms error:', err);
@@ -273,7 +309,8 @@ export class DocumentController {
       const { searchParams } = new URL(req.url);
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
-      const reports = await this.documentService.getAllSiteReports(companyId, project);
+      const rawReports = await this.documentService.getAllSiteReports(companyId, project);
+      const reports = await this.filterRecordsForClient(rawReports, user, companyId);
       return NextResponse.json({ success: true, data: reports });
     } catch (err: any) {
       console.error('[DocumentController] getSiteReports error:', err);
@@ -452,7 +489,8 @@ export class DocumentController {
       const { searchParams } = new URL(req.url);
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
-      const submittals = await this.documentService.getAllMaterialApprovals(companyId, project);
+      const rawSubmittals = await this.documentService.getAllMaterialApprovals(companyId, project);
+      const submittals = await this.filterRecordsForClient(rawSubmittals, user, companyId);
       return NextResponse.json({ success: true, data: submittals });
     } catch (err: any) {
       console.error('[DocumentController] getMaterialApprovals error:', err);
@@ -602,7 +640,8 @@ export class DocumentController {
       const { searchParams } = new URL(req.url);
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
-      const audits = await this.documentService.getAllQaqcAudits(companyId, project);
+      const rawAudits = await this.documentService.getAllQaqcAudits(companyId, project);
+      const audits = await this.filterRecordsForClient(rawAudits, user, companyId);
       return NextResponse.json({ success: true, data: audits });
     } catch (err: any) {
       console.error('[DocumentController] getQaqcAudits error:', err);

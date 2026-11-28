@@ -98,6 +98,12 @@ export class ProjectController {
       if (!project) {
         return NextResponse.json({ success: false, message: 'Project not found.' }, { status: 404 });
       }
+      if ((user?.role || '').trim() === 'Client') {
+        const allowed = await this.projectService.canUserAccessProject(project as any, user, companyId);
+        if (!allowed) {
+          return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this project.' }, { status: 403 });
+        }
+      }
       return NextResponse.json({ success: true, data: project });
     } catch (err: any) {
       console.error('[ProjectController] getProjectById error:', err);
@@ -236,6 +242,12 @@ export class ProjectController {
       const { searchParams } = new URL(req.url);
       const disciplineCode = searchParams.get('discipline') || undefined;
       const companyId = this.getCompanyId(user);
+      if ((user?.role || '').trim() === 'Client') {
+        const allowed = await this.projectService.canUserAccessProject(projectId, user, companyId);
+        if (!allowed) {
+          return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this project drawings.' }, { status: 403 });
+        }
+      }
       const drawings = await this.projectService.getProjectDrawings(projectId, disciplineCode, companyId);
       return NextResponse.json({ success: true, data: drawings });
     } catch (err: any) {
@@ -265,6 +277,12 @@ export class ProjectController {
 
   async getDrawingDetails(req: NextRequest, drawingId: string, user: any) {
     try {
+      if ((user?.role || '').trim() === 'Client') {
+        const allowed = await this.projectService.canUserAccessDrawing(drawingId, user);
+        if (!allowed) {
+          return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this drawing.' }, { status: 403 });
+        }
+      }
       const drawing = await this.projectService.getDrawingDetails(drawingId);
       return NextResponse.json({ success: true, data: drawing });
     } catch (err: any) {
@@ -370,6 +388,12 @@ export class ProjectController {
   async getProjectFolders(req: NextRequest, projectId: string, user: any) {
     try {
       const companyId = this.getCompanyId(user);
+      if ((user?.role || '').trim() === 'Client') {
+        const allowed = await this.projectService.canUserAccessProject(projectId, user, companyId);
+        if (!allowed) {
+          return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this project folders.' }, { status: 403 });
+        }
+      }
       const result = await this.projectService.getProjectFolders(projectId, companyId);
       return NextResponse.json({ success: true, data: result.folders, project: result.project });
     } catch (err: any) {
@@ -501,6 +525,12 @@ export class ProjectController {
       const { searchParams } = new URL(req.url);
       const folderId = searchParams.get('folderId') || undefined;
       const companyId = this.getCompanyId(user);
+      if ((user?.role || '').trim() === 'Client') {
+        const allowed = await this.projectService.canUserAccessProject(projectId, user, companyId);
+        if (!allowed) {
+          return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this project files.' }, { status: 403 });
+        }
+      }
       const files = await this.projectService.getProjectFiles(projectId, folderId, companyId);
       return NextResponse.json({ success: true, data: files });
     } catch (err: any) {
