@@ -74,6 +74,7 @@ export class EmployeeService {
     this.userRepository = new UserRepository();
     this.companyRepository = new CompanyRepository();
     this.departmentRepository = new DepartmentRepository();
+    this.taskRepository = new TaskRepository();
   }
 
   private async syncDepartmentHead(departmentName: string, employeeName: string, companyId: string) {
