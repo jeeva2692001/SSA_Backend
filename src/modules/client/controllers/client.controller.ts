@@ -10,12 +10,19 @@ export class ClientController {
     this.clientService = new ClientService();
   }
 
+  private isClientAllowedForRecord(user: any, client: any): boolean {
+    if ((user?.role || '').trim() !== 'Client') return true;
+    const uEmail = String(user?.email || '').trim().toLowerCase();
+    const cEmail = String(client?.email || '').trim().toLowerCase();
+    return Boolean(uEmail && cEmail && uEmail === cEmail);
+  }
+
   async getAllClients(req: NextRequest, user: any) {
     try {
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
 
-      const clients = await this.clientService.getAllClients(
+      let clients = await this.clientService.getAllClients(
         {
           companyId: user.companyId || '',
           branchId: user.branchId || null,
@@ -23,15 +30,21 @@ export class ClientController {
         },
         search
       );
+      if ((user?.role || '').trim() === 'Client') {
+        clients = clients.filter(c => this.isClientAllowedForRecord(user, c));
+      }
       return NextResponse.json({ success: true, data: clients });
     } catch (err: any) {
       return NextResponse.json({ success: false, message: err.message }, { status: 500 });
     }
   }
 
-  async getClientById(req: NextRequest, id: string) {
+  async getClientById(req: NextRequest, id: string, user?: any) {
     try {
       const client = await this.clientService.getClientById(id);
+      if (user && !this.isClientAllowedForRecord(user, client)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: You can only view your own client record.' }, { status: 403 });
+      }
       return NextResponse.json({ success: true, data: client });
     } catch (err: any) {
       const status = err.message.includes('not found') ? 404 : 500;
@@ -102,8 +115,14 @@ export class ClientController {
     }
   }
 
-  async getClientLeads(req: NextRequest, id: string) {
+  async getClientLeads(req: NextRequest, id: string, user?: any) {
     try {
+      if ((user?.role || '').trim() === 'Client') {
+        const client = await this.clientService.getClientById(id);
+        if (!this.isClientAllowedForRecord(user, client)) {
+          return NextResponse.json({ success: false, message: 'Access Denied.' }, { status: 403 });
+        }
+      }
       const leads = await this.clientService.getClientLeads(id);
       return NextResponse.json({ success: true, data: leads });
     } catch (err: any) {
@@ -112,8 +131,14 @@ export class ClientController {
     }
   }
 
-  async getClientProjects(req: NextRequest, id: string) {
+  async getClientProjects(req: NextRequest, id: string, user?: any) {
     try {
+      if ((user?.role || '').trim() === 'Client') {
+        const client = await this.clientService.getClientById(id);
+        if (!this.isClientAllowedForRecord(user, client)) {
+          return NextResponse.json({ success: false, message: 'Access Denied.' }, { status: 403 });
+        }
+      }
       const projects = await this.clientService.getClientProjects(id);
       return NextResponse.json({ success: true, data: projects });
     } catch (err: any) {

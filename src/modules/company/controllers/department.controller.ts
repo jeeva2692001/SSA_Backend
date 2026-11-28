@@ -10,7 +10,9 @@ export class DepartmentController {
 
   async getAll(req: NextRequest, user?: any): Promise<NextResponse> {
     try {
-      const companyId = user?.companyId || 'COM-001';
+      const { searchParams } = new URL(req.url);
+      const queryCompanyId = searchParams.get('companyId');
+      const companyId = queryCompanyId || user?.companyId || 'COM-001';
       const departments = await this.departmentService.getAllDepartments(companyId);
       return NextResponse.json(departments, { status: 200 });
     } catch (error: any) {

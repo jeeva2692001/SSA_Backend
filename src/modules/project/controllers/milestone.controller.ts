@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { MilestoneService } from '../services/milestone.service';
+import { ProjectService } from '../services/project.service';
 import { RbacService } from '../../rbac/services/rbac.service';
 
 export class MilestoneController {
   private milestoneService = new MilestoneService();
+  private projectService = new ProjectService();
   private rbacService = new RbacService();
 
   private getCompanyId(user: any, searchParams?: URLSearchParams): string | undefined {
@@ -18,6 +20,41 @@ export class MilestoneController {
       const { searchParams } = new URL(req.url);
       const projectId = searchParams.get('projectId') || undefined;
       const companyId = this.getCompanyId(user, searchParams);
+
+      if ((user?.role || '').trim() === 'Client') {
+        const allowedProjects = await this.projectService.getAllProjects(companyId, user);
+        const allowedKeys = new Set<string>();
+        for (const p of allowedProjects) {
+          if (p.id) allowedKeys.add(String(p.id).trim().toLowerCase());
+          if (p.projectCode) allowedKeys.add(String(p.projectCode).trim().toLowerCase());
+        }
+
+        if (projectId && projectId !== 'ALL') {
+          if (!allowedKeys.has(projectId.trim().toLowerCase())) {
+            return NextResponse.json({ success: false, message: 'Access Denied: You do not have access to this project milestones.' }, { status: 403 });
+          }
+          const milestones = await this.milestoneService.getMilestones(projectId, companyId);
+          return NextResponse.json({ success: true, data: milestones });
+        }
+
+        if (allowedProjects.length === 0) {
+          return NextResponse.json({ success: true, data: [] });
+        }
+
+        const collected: any[] = [];
+        const seenIds = new Set<string>();
+        for (const p of allowedProjects) {
+          const list = await this.milestoneService.getMilestones(p.id, p.companyId || companyId);
+          for (const m of list) {
+            if (!seenIds.has(m.id)) {
+              seenIds.add(m.id);
+              collected.push(m);
+            }
+          }
+        }
+        return NextResponse.json({ success: true, data: collected });
+      }
+
       const milestones = await this.milestoneService.getMilestones(projectId, companyId);
       return NextResponse.json({ success: true, data: milestones });
     } catch (err: any) {

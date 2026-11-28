@@ -454,7 +454,7 @@ export class DocumentService {
       throw new Error(`Site report with ID ${id} not found.`);
     }
 
-    if (companyId && report.companyId && report.companyId !== companyId) {
+    if (companyId && report.companyId && String(report.companyId) !== String(companyId)) {
       throw new Error('Access denied to update this report.');
     }
 
@@ -478,10 +478,10 @@ export class DocumentService {
       observations: data.observations ?? report.observations,
       recommendations: data.recommendations ?? report.recommendations,
       photos: photosString,
-      fileName: data.fileName ?? report.fileName,
-      fileUrl: data.fileUrl ?? report.fileUrl,
+      fileName: data.fileName !== undefined ? data.fileName : report.fileName,
+      fileUrl: data.fileUrl !== undefined ? data.fileUrl : report.fileUrl,
       fileSize: data.fileSize !== undefined ? Number(data.fileSize) : report.fileSize,
-      fileType: data.fileType ?? report.fileType,
+      fileType: data.fileType !== undefined ? data.fileType : report.fileType,
     });
 
     const saved = await repo.save(report);
@@ -828,7 +828,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('aud');
 
     if (companyId) {
-      qb.andWhere('(aud.companyId = :companyId OR aud.companyId IS NULL)', { companyId });
+      qb.andWhere('aud.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(TRIM(aud.project)) = LOWER(TRIM(:project))', { project });

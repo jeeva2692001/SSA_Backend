@@ -9,6 +9,9 @@ export class CategoryTemplateFieldModel {
   @Column({ type: 'integer' })
   categoryId!: number;
 
+  @Column({ type: 'varchar', nullable: true })
+  companyId?: string | null; // null for system seeded fields, company-scoped for custom fields
+
   @ManyToOne(() => ProjectCategoryModel, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'categoryId' })
   category?: ProjectCategoryModel;

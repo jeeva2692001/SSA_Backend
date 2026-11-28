@@ -37,6 +37,20 @@ export class UserRepository {
       .getOne();
   }
 
+  async findAllByName(name: string): Promise<UserModel[]> {
+    if (!name) return [];
+    const repo = await this.getRepository();
+    return await repo.createQueryBuilder('user')
+      .where('TRIM(LOWER(user.name)) = :name', { name: name.trim().toLowerCase() })
+      .getMany();
+  }
+
+  async deleteById(id: number): Promise<boolean> {
+    const repo = await this.getRepository();
+    const result = await repo.delete({ id });
+    return (result.affected ?? 0) > 0;
+  }
+
   async createUser(userData: Partial<UserModel>): Promise<UserModel> {
     const repo = await this.getRepository();
     const user = repo.create(userData);

@@ -139,11 +139,11 @@ export class LeadService {
     this.clientRepository = new ClientRepository();
   }
 
-  async getCategories() {
-    return await this.leadRepository.findAllCategories();
+  async getCategories(companyId?: string) {
+    return await this.leadRepository.findAllCategories(companyId);
   }
 
-  async createCategory(data: { name: string; code?: string; description?: string }, userRole: string) {
+  async createCategory(data: { name: string; code?: string; description?: string }, userRole: string, companyId?: string) {
     if (userRole !== 'Company' && userRole !== 'Super Admin' && userRole !== 'Super Administrator' && userRole !== 'Admin') {
       throw new Error('Unauthorized: Only Company Admin or Super Admin can create project categories.');
     }
@@ -164,8 +164,8 @@ export class LeadService {
       throw new Error('Category name contains invalid characters. Special characters like @, #, $, %, etc. are not allowed.');
     }
 
-    // Duplicate check for name
-    const existingByName = await this.leadRepository.findCategoryByName(nameTrimmed);
+    // Duplicate check for name (scoped to company + global)
+    const existingByName = await this.leadRepository.findCategoryByName(nameTrimmed, companyId);
     if (existingByName) {
       throw new Error(`Category Name '${nameTrimmed}' already exists. Please enter a unique category name.`);
     }
@@ -197,8 +197,8 @@ export class LeadService {
       code = code.slice(0, 30);
     }
 
-    // Duplicate check for code
-    const existingByCode = await this.leadRepository.findCategoryByCode(code);
+    // Duplicate check for code (scoped to company + global)
+    const existingByCode = await this.leadRepository.findCategoryByCode(code, companyId);
     if (existingByCode) {
       throw new Error(`Category Code '${code}' already exists. Please enter a unique category code.`);
     }
@@ -206,7 +206,8 @@ export class LeadService {
     return await this.leadRepository.createCategory({
       name: nameTrimmed,
       code,
-      description: data.description?.trim() || ''
+      description: data.description?.trim() || '',
+      companyId: companyId || null
     });
   }
 
@@ -335,18 +336,18 @@ export class LeadService {
   }
 
   // ── Category Taglines Management ───────────────────────────────────────────
-  async getTaglines(categoryId?: number, categoryCode?: string) {
+  async getTaglines(categoryId?: number, categoryCode?: string, companyId?: string) {
     if (categoryId !== undefined) {
-      return await this.leadRepository.findTaglinesByCategoryId(Number(categoryId));
+      return await this.leadRepository.findTaglinesByCategoryId(Number(categoryId), companyId);
     }
     if (categoryCode !== undefined) {
-      const cat = await this.leadRepository.findCategoryByCode(categoryCode);
-      return cat ? await this.leadRepository.findTaglinesByCategoryId(cat.id) : [];
+      const cat = await this.leadRepository.findCategoryByCode(categoryCode, companyId);
+      return cat ? await this.leadRepository.findTaglinesByCategoryId(cat.id, companyId) : [];
     }
-    return await this.leadRepository.findAllTaglines();
+    return await this.leadRepository.findAllTaglines(companyId);
   }
 
-  async createTagline(data: { categoryId: number; name: string; description?: string; displayOrder?: number }, userRole?: string) {
+  async createTagline(data: { categoryId: number; name: string; description?: string; displayOrder?: number }, userRole?: string, companyId?: string) {
     if (userRole && !['Company', 'Super Admin', 'Super Administrator', 'Admin', 'Branch'].includes(userRole)) {
       throw new Error('Unauthorized: Insufficient permissions to create taglines.');
     }
@@ -360,8 +361,8 @@ export class LeadService {
       throw new Error(`Category with ID ${categoryId} not found.`);
     }
 
-    // Duplicate check within category
-    const existing = await this.leadRepository.findTaglinesByCategoryId(categoryId);
+    // Duplicate check within category (scoped to company + global)
+    const existing = await this.leadRepository.findTaglinesByCategoryId(categoryId, companyId);
     if (existing.some(t => t.name.toLowerCase() === cleanName.toLowerCase())) {
       throw new Error(`Tagline "${cleanName}" already exists for category "${cat.name}".`);
     }
@@ -371,7 +372,8 @@ export class LeadService {
       name: cleanName,
       description: data.description?.trim(),
       displayOrder: data.displayOrder ?? (existing.length + 1),
-      isActive: true
+      isActive: true,
+      companyId: companyId || null
     });
     return { ...saved, categoryId, category: saved.category ?? cat };
   }
@@ -472,12 +474,12 @@ export class LeadService {
     return await this.getTaglines(categoryId);
   }
 
-  async getTemplateFields(categoryId: number) {
+  async getTemplateFields(categoryId: number, companyId?: string) {
     const category = await this.leadRepository.findCategoryById(categoryId);
     if (!category) {
       throw new Error(`Category with ID ${categoryId} not found.`);
     }
-    return await this.leadRepository.findTemplateFieldsByCategoryId(categoryId);
+    return await this.leadRepository.findTemplateFieldsByCategoryId(categoryId, companyId);
   }
 
   async createTemplateField(
@@ -492,7 +494,8 @@ export class LeadService {
       isRequired?: boolean;
       displayOrder?: number;
     },
-    userRole: string
+    userRole: string,
+    companyId?: string
   ) {
     if (userRole !== 'Company' && userRole !== 'Super Admin' && userRole !== 'Super Administrator' && userRole !== 'Admin') {
       throw new Error('Unauthorized: Only Company Admin or Super Admin can add lead questions.');
@@ -508,7 +511,7 @@ export class LeadService {
       throw new Error(`Category with ID ${data.categoryId} not found.`);
     }
 
-    const existingFields = await this.leadRepository.findTemplateFieldsByCategoryId(data.categoryId);
+    const existingFields = await this.leadRepository.findTemplateFieldsByCategoryId(data.categoryId, companyId);
     const duplicateInSection = existingFields.some(
       (f) =>
         f.section.trim().toLowerCase() === cleanSection.toLowerCase() &&
@@ -542,7 +545,8 @@ export class LeadService {
       section: cleanSection,
       capturedAtStage: data.capturedAtStage || 'Requirement Collection',
       isRequired: !!data.isRequired,
-      displayOrder: data.displayOrder ?? (existingFields.length + 1)
+      displayOrder: data.displayOrder ?? (existingFields.length + 1),
+      companyId: companyId || null
     });
   }
 
@@ -804,6 +808,11 @@ export class LeadService {
     scopedCompanyId: string,
     excludeLeadId?: number
   ): Promise<void> {
+    if (leadData.clientId) {
+      // Returning registered clients can submit multiple project leads under their client profile
+      return;
+    }
+
     const repoAny = this.leadRepository as any;
     if (typeof repoAny.findDuplicateLeadByClientDetails !== 'function') {
       return;
@@ -838,7 +847,7 @@ export class LeadService {
     }
 
     const existingLead = await this.leadRepository.findLeadByEmail(cleanEmail, scopedCompanyId, excludeLeadId);
-    if (existingLead) {
+    if (existingLead && !linkedClientId) {
       throw new Error('This email address is already in use by an existing lead.');
     }
 
@@ -1257,8 +1266,8 @@ export class LeadService {
       }
     }
 
-    // Generate unique sequential leadId
-    const leadId = await this.leadRepository.getNextLeadId();
+    // Generate unique sequential leadId (isolated per company)
+    const leadId = await this.leadRepository.getNextLeadId(scopedCompanyId);
 
     leadData.leadId = leadId;
     leadData.companyId = scopedCompanyId;

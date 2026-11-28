@@ -1,15 +1,16 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 export type VendorCategory = 'Material Supplier' | 'Contractor' | 'Consultant' | 'Service Provider';
 export type VendorApprovalStatus = 'Approved' | 'Pending Approval' | 'Rejected';
 
 @Entity('vendors')
+@Index(['companyId', 'vendorCode'], { unique: true })
 export class VendorModel {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
 
-  @Column({ type: 'varchar', unique: true })
-  vendorCode!: string; // e.g. "VEN-2026-001" or "VEN-001"
+  @Column({ type: 'varchar' })
+  vendorCode!: string; // e.g. "VEN-2026-001" scoped per companyId
 
   @Column({ type: 'varchar' })
   companyId!: string; // Scopes vendor to Company level

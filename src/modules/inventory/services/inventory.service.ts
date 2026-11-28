@@ -199,8 +199,11 @@ export class InventoryService {
     if (data.assignedTo !== undefined) {
       if (data.assignedTo && data.assignedTo !== 'None') {
         data.status = 'Assigned';
-      } else if (data.status === 'Assigned' || existing.status === 'Assigned') {
-        data.status = 'In Stock';
+      } else {
+        data.assignedToId = '';
+        if (data.status === 'Assigned' || existing.status === 'Assigned') {
+          data.status = 'In Stock';
+        }
       }
     }
 
@@ -249,9 +252,18 @@ export class InventoryService {
     }
 
     const companyId = context.companyId || 'COM-001';
-    const materialCode = data.materialCode || (await this.repo.getNextMaterialCode());
-    const stockLevel = Number(data.stockLevel || 0);
-    const reorderPoint = Number(data.reorderPoint || 5);
+    const requestedCode = data.materialCode?.trim();
+    if (requestedCode) {
+      const existingByCode = await this.repo.findMaterialByIdOrCode(requestedCode);
+      if (existingByCode) {
+        throw new Error(`Duplicate Material Code: Material code "${requestedCode}" is already registered.`);
+      }
+    }
+    const materialCode = requestedCode || (await this.repo.getNextMaterialCode());
+    const parsedStock = data.stockLevel !== undefined && data.stockLevel !== null ? Number(data.stockLevel) : 0;
+    const parsedReorder = data.reorderPoint !== undefined && data.reorderPoint !== null ? Number(data.reorderPoint) : 5;
+    const stockLevel = Number.isFinite(parsedStock) && parsedStock >= 0 ? parsedStock : 0;
+    const reorderPoint = Number.isFinite(parsedReorder) && parsedReorder >= 0 ? parsedReorder : 5;
 
     let status: MaterialStatus = 'In Stock';
     if (stockLevel === 0) status = 'Out of Stock';
@@ -262,7 +274,7 @@ export class InventoryService {
       materialCode,
       stockLevel,
       reorderPoint,
-      status: data.status || status,
+      status,
       companyId,
       branchId: data.branchId ?? context.branchId ?? null
     });
@@ -283,6 +295,14 @@ export class InventoryService {
       }
       if (!/[a-zA-Z]/.test(trimmedMatName)) {
         throw new Error('Material description must contain alphabetic characters and cannot consist solely of numbers or special characters.');
+      }
+    }
+
+    if (data.materialCode !== undefined && data.materialCode.trim()) {
+      const existingByCode = await this.repo.findMaterialByIdOrCode(data.materialCode.trim());
+      const current = await this.repo.findMaterialByIdOrCode(idOrCode);
+      if (existingByCode && current && existingByCode.id !== current.id) {
+        throw new Error(`Duplicate Material Code: Material code "${data.materialCode.trim()}" is already registered.`);
       }
     }
 

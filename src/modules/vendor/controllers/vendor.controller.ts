@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { VendorService } from '../services/vendor.service';
+import { RbacService } from '../../rbac/services/rbac.service';
 
 export class VendorController {
   private vendorService: VendorService;
+  private rbacService: RbacService;
 
   constructor() {
     this.vendorService = new VendorService();
+    this.rbacService = new RbacService();
   }
 
   async getAllVendors(req: NextRequest, user: any) {
@@ -30,9 +33,10 @@ export class VendorController {
     }
   }
 
-  async getVendorById(_req: NextRequest, id: string) {
+  async getVendorById(_req: NextRequest, id: string, user?: any) {
     try {
-      const vendor = await this.vendorService.getVendorById(id);
+      const companyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
+      const vendor = await this.vendorService.getVendorById(id, companyId);
       if (!vendor) {
         return NextResponse.json({ success: false, message: 'Vendor not found.' }, { status: 404 });
       }
@@ -46,15 +50,18 @@ export class VendorController {
     try {
       const body = await req.json();
       const vendor = await this.vendorService.createVendor(body, {
-        companyId: user?.companyId || 'COM-001',
+        companyId: user?.companyId || user?.userId || 'COM-001',
         branchId: user?.branchId || null,
         userId: user?.userId,
+        name: user?.name || user?.contactPerson || user?.email,
         role: user?.role
       });
       return NextResponse.json({
         success: true,
         data: vendor,
-        message: `Vendor "${vendor.vendorName}" registered successfully with code ${vendor.vendorCode}.`
+        message: vendor.approvalStatus === 'Approved'
+          ? `Vendor "${vendor.vendorName}" registered and approved directly with code ${vendor.vendorCode}.`
+          : `Vendor "${vendor.vendorName}" submitted for Admin approval with code ${vendor.vendorCode}.`
       }, { status: 201 });
     } catch (err: any) {
       return NextResponse.json({ success: false, message: err.message }, { status: 400 });
@@ -83,15 +90,28 @@ export class VendorController {
 
   async updateApprovalStatus(req: NextRequest, id: string, user: any) {
     try {
+      const isAuthorizedApprover =
+        ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'].includes(user?.role || '') ||
+        (await this.rbacService.checkUserPermission(user, 'Approve'));
+
+      if (!isAuthorizedApprover) {
+        return NextResponse.json(
+          { success: false, message: 'Forbidden: Admin approval permission is required to approve or reject vendors.' },
+          { status: 403 }
+        );
+      }
+
       const body = await req.json();
       const { status, rejectionReason } = body;
       if (!status) {
         return NextResponse.json({ success: false, message: 'Approval status is required.' }, { status: 400 });
       }
 
+      const companyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
       const updated = await this.vendorService.updateApprovalStatus(id, status, {
-        approvedBy: user?.name || user?.email || 'Operations Lead',
-        rejectionReason
+        approvedBy: user?.name || user?.contactPerson || user?.email || 'Admin',
+        rejectionReason,
+        companyId
       });
 
       return NextResponse.json({
@@ -104,9 +124,10 @@ export class VendorController {
     }
   }
 
-  async deleteVendor(_req: NextRequest, id: string, _user: any) {
+  async deleteVendor(_req: NextRequest, id: string, user: any) {
     try {
-      const success = await this.vendorService.deleteVendor(id);
+      const companyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
+      const success = await this.vendorService.deleteVendor(id, companyId);
       if (!success) {
         return NextResponse.json({ success: false, message: 'Vendor not found.' }, { status: 404 });
       }
