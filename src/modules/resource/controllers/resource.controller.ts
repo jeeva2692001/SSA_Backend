@@ -1,11 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ResourceService } from '../services/resource.service';
+import { RbacService } from '../../rbac/services/rbac.service';
+
+const RESOURCE_ALLOWED_ROLES = [
+  'Super Admin',
+  'Super Administrator',
+  'Company',
+  'Admin',
+  'Branch',
+  'Project Manager',
+  'Manager',
+];
 
 export class ResourceController {
   private resourceService: ResourceService;
+  private rbacService: RbacService;
 
   constructor() {
     this.resourceService = new ResourceService();
+    this.rbacService = new RbacService();
+  }
+
+  private async authorize(user: any, permission: 'Read' | 'Create' | 'Update' | 'Delete'): Promise<NextResponse | null> {
+    const roleClean = (user?.role || '').trim();
+    if (!RESOURCE_ALLOWED_ROLES.includes(roleClean)) {
+      return NextResponse.json(
+        { success: false, message: `Access Denied: Role (${roleClean || 'Unknown'}) is not authorized for Resource Management.` },
+        { status: 403 }
+      );
+    }
+    const allowed = await this.rbacService.checkUserPermission(user, permission);
+    if (!allowed) {
+      return NextResponse.json(
+        { success: false, message: `Access Denied: Your role (${roleClean}) lacks "${permission}" permission.` },
+        { status: 403 }
+      );
+    }
+    return null;
   }
 
   // ==========================================
@@ -14,6 +45,8 @@ export class ResourceController {
 
   async getAllEquipment(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Read');
+      if (denied) return denied;
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
       const category = searchParams.get('category') || undefined;
@@ -36,8 +69,12 @@ export class ResourceController {
     }
   }
 
-  async getEquipmentById(_req: NextRequest, id: string) {
+  async getEquipmentById(_req: NextRequest, id: string, user?: any) {
     try {
+      if (user) {
+        const denied = await this.authorize(user, 'Read');
+        if (denied) return denied;
+      }
       const equipment = await this.resourceService.getEquipmentById(id);
       if (!equipment) {
         return NextResponse.json({ success: false, message: 'Equipment not found.' }, { status: 404 });
@@ -50,6 +87,8 @@ export class ResourceController {
 
   async createEquipment(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Create');
+      if (denied) return denied;
       const body = await req.json();
       const equipment = await this.resourceService.createEquipment(body, {
         companyId: user?.companyId || 'COM-001',
@@ -67,6 +106,8 @@ export class ResourceController {
 
   async updateEquipment(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Update');
+      if (denied) return denied;
       const body = await req.json();
       const updated = await this.resourceService.updateEquipment(id, body, {
         companyId: user?.companyId || 'COM-001'
@@ -85,8 +126,12 @@ export class ResourceController {
     }
   }
 
-  async deleteEquipment(_req: NextRequest, id: string) {
+  async deleteEquipment(_req: NextRequest, id: string, user?: any) {
     try {
+      if (user) {
+        const denied = await this.authorize(user, 'Delete');
+        if (denied) return denied;
+      }
       const deleted = await this.resourceService.deleteEquipment(id);
       if (!deleted) {
         return NextResponse.json({ success: false, message: 'Equipment not found.' }, { status: 404 });
@@ -107,6 +152,8 @@ export class ResourceController {
 
   async getAllAllocations(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Read');
+      if (denied) return denied;
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
       const resourceType = searchParams.get('resourceType') || undefined;
@@ -131,8 +178,12 @@ export class ResourceController {
     }
   }
 
-  async getAllocationById(_req: NextRequest, id: string) {
+  async getAllocationById(_req: NextRequest, id: string, user?: any) {
     try {
+      if (user) {
+        const denied = await this.authorize(user, 'Read');
+        if (denied) return denied;
+      }
       const alloc = await this.resourceService.getAllocationById(id);
       if (!alloc) {
         return NextResponse.json({ success: false, message: 'Allocation not found.' }, { status: 404 });
@@ -145,6 +196,8 @@ export class ResourceController {
 
   async createAllocation(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Create');
+      if (denied) return denied;
       const body = await req.json();
       const alloc = await this.resourceService.createAllocation(body, {
         companyId: user?.companyId || 'COM-001',
@@ -163,6 +216,8 @@ export class ResourceController {
 
   async updateAllocation(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Update');
+      if (denied) return denied;
       const body = await req.json();
       const updated = await this.resourceService.updateAllocation(id, body, {
         companyId: user?.companyId || 'COM-001'
@@ -181,8 +236,12 @@ export class ResourceController {
     }
   }
 
-  async deleteAllocation(_req: NextRequest, id: string) {
+  async deleteAllocation(_req: NextRequest, id: string, user?: any) {
     try {
+      if (user) {
+        const denied = await this.authorize(user, 'Delete');
+        if (denied) return denied;
+      }
       const deleted = await this.resourceService.deleteAllocation(id);
       if (!deleted) {
         return NextResponse.json({ success: false, message: 'Allocation not found.' }, { status: 404 });
@@ -203,6 +262,8 @@ export class ResourceController {
 
   async getAvailability(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Read');
+      if (denied) return denied;
       const report = await this.resourceService.getAvailabilityReport({
         companyId: user?.companyId || 'COM-001',
         branchId: user?.branchId || undefined,

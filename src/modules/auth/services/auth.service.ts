@@ -138,20 +138,32 @@ export class AuthService {
     const trimmedUser = (username || '').trim();
     const trimmedPass = (password || '').trim();
 
-    // 1. Try to find in UserRepository (by userId, employee name, or email)
-    let user = await this.userRepository.findByUserId(trimmedUser);
-    if (!user) {
-      user = await this.userRepository.findByName(trimmedUser);
+    // 1. Try to find in UserRepository (by userId, email, or name - supporting disambiguation if names collide across companies)
+    const candidateUsers: UserModel[] = [];
+    const seenUserIds = new Set<number>();
+    const addCandidate = (u: UserModel | null | undefined) => {
+      if (u && !seenUserIds.has(u.id)) {
+        seenUserIds.add(u.id);
+        candidateUsers.push(u);
+      }
+    };
+
+    addCandidate(await this.userRepository.findByUserId(trimmedUser));
+    addCandidate(await this.userRepository.findByEmail(trimmedUser));
+    const usersByName = await this.userRepository.findAllByName(trimmedUser);
+    for (const u of usersByName) {
+      addCandidate(u);
     }
-    if (!user) {
-      user = await this.userRepository.findByEmail(trimmedUser);
+
+    let user: UserModel | null = null;
+    for (const candidate of candidateUsers) {
+      if (await bcrypt.compare(trimmedPass, candidate.password)) {
+        user = candidate;
+        break;
+      }
     }
 
     if (user) {
-      const isPasswordValid = await bcrypt.compare(trimmedPass, user.password);
-      if (!isPasswordValid) {
-        throw new Error('Invalid Username or Password.');
-      }
 
       // Temporarily bypass first-time login OTP verification to prevent interruption
       const mustChange = false; // user.role !== 'Super Admin' && !!user.isFirstLogin;
@@ -1118,12 +1130,16 @@ export class AuthService {
       const { EmployeeModel } = await import('../../employee/models/employee.model');
       const dataSource = await getDataSource();
       const empRepo = dataSource.getRepository(EmployeeModel);
-      const employee = await empRepo.findOne({
-        where: [
-          { employeeId: user.userId },
-          { email: currentUser.email }
-        ]
-      });
+      const whereConditions: any[] = [];
+      if (currentUser.employeeId && currentUser.companyId) {
+        whereConditions.push({ employeeId: currentUser.employeeId, companyId: currentUser.companyId });
+      }
+      if (currentUser.email) {
+        whereConditions.push({ email: currentUser.email });
+      }
+      const employee = whereConditions.length > 0
+        ? await empRepo.findOne({ where: whereConditions })
+        : null;
       if (employee) {
         if (name && name.trim()) employee.name = name.trim();
         if (emailChanged) employee.email = nextEmail;

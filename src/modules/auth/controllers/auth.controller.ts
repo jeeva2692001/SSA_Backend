@@ -107,7 +107,7 @@ export class AuthController {
     try {
       const { RbacService } = await import('../../rbac/services/rbac.service');
       const rbacService = new RbacService();
-      const permissions = await rbacService.getUserPermissions(currentUser.role);
+      const permissions = await rbacService.getUserPermissions(currentUser.role, currentUser.companyId);
 
       if (currentUser.role === 'Company') {
         const companyResponse = {
@@ -165,6 +165,9 @@ export class AuthController {
         mobileNumber: currentUser.phone || '',
         role: currentUser.role,
         avatar: currentUser.avatar,
+        companyId: currentUser.companyId,
+        employeeId: currentUser.employeeId,
+        branchId: currentUser.branchId,
         // [FEATURE PAUSED] Re-enable in future: mustChangePassword: currentUser.role === 'Super Admin' ? false : (currentUser.isFirstLogin ?? false),
         mustChangePassword: false,
         permissions,

@@ -3,6 +3,10 @@ import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs';
 import path from 'path';
 import { authMiddleware } from '../../../src/modules/auth/middlewares/auth.middleware';
+import { RbacService } from '../../../src/modules/rbac/services/rbac.service';
+import { getMimeTypeForFile, writeCachedFile } from '../../../src/shared/utils/file-cache';
+
+const rbacService = new RbacService();
 
 // Helper to get configured Cloudinary instance
 function getCloudinary() {
@@ -22,6 +26,14 @@ function getCloudinary() {
 export async function POST(req: NextRequest) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      if ((user?.role || '').trim() === 'Client') {
+        return NextResponse.json({ success: false, message: 'Access Denied: Clients are not permitted to upload files.' }, { status: 403 });
+      }
+      const canCreate = await rbacService.checkUserPermission(user, 'Create');
+      const canUpdate = await rbacService.checkUserPermission(user, 'Update');
+      if (!canCreate && !canUpdate) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Your role lacks file upload permissions.' }, { status: 403 });
+      }
       const formData = await req.formData();
       const file = formData.get('file') as File | null;
       const targetFolder = (formData.get('folder') as string) || process.env.CLOUDINARY_FOLDER || 'project_drawings';
@@ -97,6 +109,8 @@ export async function POST(req: NextRequest) {
 
         fileUrl = result.secure_url || result.url;
         publicId = result.public_id;
+        // Cache locally so View/Download via /api/proxy-pdf serves instantly without waiting on Cloudinary API
+        writeCachedFile(fileUrl, buffer, file.type || getMimeTypeForFile(file.name, buffer));
       } catch (cloudErr) {
         console.warn('[UploadRoute] Cloudinary failed, saving to local public/uploads directory:', cloudErr);
         const uploadsDir = path.join(process.cwd(), 'public', 'uploads', targetFolder);

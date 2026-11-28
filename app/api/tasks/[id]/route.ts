@@ -6,8 +6,8 @@ const taskController = new TaskController();
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = await params;
-  return await authMiddleware(req, async (_user: any) => {
-    return await taskController.getTaskById(req, resolvedParams.id);
+  return await authMiddleware(req, async (user: any) => {
+    return await taskController.getTaskById(req, resolvedParams.id, user);
   });
 }
 

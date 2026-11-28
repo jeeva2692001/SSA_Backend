@@ -2,6 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs';
 import path from 'path';
+import {
+  buildContentDisposition,
+  getMimeTypeForFile,
+  readCachedFile,
+  writeCachedFile,
+} from '../../../src/shared/utils/file-cache';
+
+const inFlightFetches = new Map<string, Promise<{ buffer: Buffer; contentType: string } | null>>();
 
 // Helper to get configured Cloudinary instance
 function getCloudinary() {
@@ -55,16 +63,17 @@ function getCloudinarySignedUrl(url: string): string | null {
 
     const cld = getCloudinary();
     const segments = urlObj.pathname.split('/').filter(Boolean);
-    // Standard format: [ <cloudName>, <resourceType>, <deliveryType>, ...transformationsOrVersion, ...publicIdParts ]
     if (segments.length < 4) return null;
 
     const rawResourceType = segments[1]?.toLowerCase();
-    const resourceType = (rawResourceType === 'raw' || rawResourceType === 'video') ? rawResourceType : 'image';
+    const resourceType = rawResourceType === 'raw' || rawResourceType === 'video' ? rawResourceType : 'image';
     const deliveryType = segments[2] || 'upload';
 
     let rest = segments.slice(3);
-    // Strip versions (v123456789) and transformation tokens (e.g. s--...--, w_200, f_png, fl_inline)
-    while (rest.length > 1 && (/^v\d+$/.test(rest[0]) || /^[a-z]{1,4}_[^,]+/.test(rest[0]) || /^s--.*--$/.test(rest[0]))) {
+    while (
+      rest.length > 1 &&
+      (/^v\d+$/.test(rest[0]) || /^[a-z]{1,4}_[^,]+/.test(rest[0]) || /^s--.*--$/.test(rest[0]))
+    ) {
       rest = rest.slice(1);
     }
 
@@ -96,200 +105,232 @@ function getCloudinarySignedUrl(url: string): string | null {
   }
 }
 
+function findLocalUploadPath(decodedUrl: string): string | null {
+  let pathCandidate = decodedUrl;
+  if (/^https?:\/\//i.test(decodedUrl)) {
+    try {
+      const parsed = new URL(decodedUrl);
+      if (!parsed.pathname.includes('/uploads/')) return null;
+      pathCandidate = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  const cleanPath = pathCandidate.startsWith('/') ? pathCandidate.slice(1) : pathCandidate;
+  const possiblePaths = [
+    path.join(process.cwd(), 'public', cleanPath),
+    path.join(process.cwd(), 'public', 'uploads', cleanPath),
+    path.join(process.cwd(), 'public', 'uploads', 'project_drawings', cleanPath),
+    path.join(process.cwd(), 'public', 'uploads', 'leads', cleanPath),
+    path.join(process.cwd(), 'public', 'uploads', 'documents', cleanPath),
+  ];
+
+  const directMatch = possiblePaths.find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
+  if (directMatch) return directMatch;
+
+  const uploadsRoot = path.join(process.cwd(), 'public', 'uploads');
+  if (!fs.existsSync(uploadsRoot)) return null;
+
+  const targetName = path.basename(cleanPath).toLowerCase();
+  const findFileRecursive = (dir: string): string | null => {
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name === '_cache') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          const res = findFileRecursive(full);
+          if (res) return res;
+        } else if (entry.name.toLowerCase() === targetName) {
+          return full;
+        }
+      }
+    } catch {
+      // Ignore unreadable directories
+    }
+    return null;
+  };
+
+  return findFileRecursive(uploadsRoot);
+}
+
+async function fetchUpstreamWithDeduplication(
+  cacheKeyUrl: string,
+  decodedUrl: string
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const existingPromise = inFlightFetches.get(cacheKeyUrl);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const fetchPromise = (async () => {
+    try {
+      const cleanPath = decodedUrl.startsWith('/') ? decodedUrl.slice(1) : decodedUrl;
+      let fetchUrl = decodedUrl;
+      if (!decodedUrl.startsWith('http://') && !decodedUrl.startsWith('https://')) {
+        const cloudName = process.env.CLOUDINARY_CLOUD_NAME || 'sbsymyo4';
+        fetchUrl = `https://res.cloudinary.com/${cloudName}/image/upload/project_drawings/${cleanPath}`;
+      }
+
+      const isCloudinary = fetchUrl.includes('cloudinary.com');
+      if (isCloudinary) {
+        const signed = getCloudinarySignedUrl(fetchUrl);
+        if (signed) {
+          fetchUrl = signed;
+        }
+      }
+
+      let response: Response | null = null;
+      try {
+        response = await fetch(fetchUrl);
+      } catch (netErr) {
+        console.warn(`[ProxyPDF] Upstream fetch to ${fetchUrl} failed:`, netErr);
+      }
+
+      if (response && !response.ok && fetchUrl !== decodedUrl) {
+        console.warn(`[ProxyPDF] Signed fetch returned ${response.status}, retrying raw decodedUrl...`);
+        try {
+          const fallbackResponse = await fetch(decodedUrl);
+          if (fallbackResponse.ok) {
+            response = fallbackResponse;
+          }
+        } catch {
+          // Ignore fallback error
+        }
+      } else if (response && !response.ok && isCloudinary && (response.status === 401 || response.status === 403)) {
+        const signed = getCloudinarySignedUrl(decodedUrl);
+        if (signed && signed !== fetchUrl) {
+          try {
+            const signedResponse = await fetch(signed);
+            if (signedResponse.ok) {
+              response = signedResponse;
+            }
+          } catch {
+            // Ignore signed retry error
+          }
+        }
+      }
+
+      if (!response || !response.ok) {
+        return null;
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length === 0) {
+        return null;
+      }
+
+    const mimeTarget =
+      getMimeTypeForFile(decodedUrl, buffer, response.headers.get('content-type'));
+    const contentType = mimeTarget;
+    writeCachedFile(cacheKeyUrl, buffer, contentType);
+    return { buffer, contentType };
+    } finally {
+      inFlightFetches.delete(cacheKeyUrl);
+    }
+  })();
+
+  inFlightFetches.set(cacheKeyUrl, fetchPromise);
+  return fetchPromise;
+}
+
+function buildFileResponse(
+  buffer: Buffer,
+  contentType: string,
+  contentDisposition: string,
+  cacheControl = 'public, max-age=86400'
+) {
+  return new NextResponse(new Uint8Array(buffer) as any, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Disposition': contentDisposition,
+      'Content-Length': String(buffer.length),
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': cacheControl,
+    },
+  });
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const targetUrl = searchParams.get('url');
-    const isDownload = searchParams.get('download') === 'true' || searchParams.has('filename');
+    const isDownload = searchParams.get('download') === 'true';
 
     if (!targetUrl) {
       return NextResponse.json({ success: false, message: 'URL parameter is required.' }, { status: 400 });
     }
 
-    // Decode if needed
-    const decodedUrl = decodeURIComponent(targetUrl);
-    const requestedFilename = searchParams.get('filename') || decodedUrl.split('/').pop()?.split('?')[0] || 'document';
-    const contentDisposition = isDownload
-      ? `attachment; filename="${encodeURIComponent(requestedFilename)}"`
-      : 'inline';
+    let decodedUrl = targetUrl;
+    if (/%[0-9A-Fa-f]{2}/.test(targetUrl)) {
+      try {
+        decodedUrl = decodeURIComponent(targetUrl);
+      } catch {
+        decodedUrl = targetUrl;
+      }
+    }
+    const requestedFilename =
+      searchParams.get('filename') || decodedUrl.split('/').pop()?.split('?')[0] || 'document';
+    const contentDisposition = buildContentDisposition(isDownload, requestedFilename);
+
+    const resolveMime = (pathOrUrl: string, buffer: Buffer, upstreamType?: string | null) => {
+      const detected = getMimeTypeForFile(pathOrUrl, buffer, upstreamType);
+      if (detected === 'application/octet-stream' && requestedFilename) {
+        return getMimeTypeForFile(requestedFilename, buffer, upstreamType);
+      }
+      return detected;
+    };
 
     // 1. If data URL, return buffer directly
     if (decodedUrl.startsWith('data:')) {
       const parts = decodedUrl.split(',');
       const mime = parts[0].match(/:(.*?);/)?.[1] || 'application/pdf';
       const buffer = Buffer.from(parts[1], 'base64');
-      return new NextResponse(buffer, {
-        status: 200,
-        headers: {
-          'Content-Type': mime,
-          'Content-Disposition': contentDisposition,
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
-      });
+      return buildFileResponse(buffer, mime, contentDisposition, 'public, max-age=31536000, immutable');
     }
 
     // 2. Check local filesystem (uploads, public, etc.)
-    const cleanPath = decodedUrl.startsWith('/') ? decodedUrl.slice(1) : decodedUrl;
-    const possiblePaths = [
-      path.join(process.cwd(), 'public', cleanPath),
-      path.join(process.cwd(), 'public', 'uploads', cleanPath),
-      path.join(process.cwd(), 'public', 'uploads', 'project_drawings', cleanPath),
-      path.join(process.cwd(), 'public', 'uploads', 'leads', cleanPath),
-      path.join(process.cwd(), 'public', 'uploads', 'documents', cleanPath),
-    ];
-
-    let foundLocalPath: string | null | undefined = possiblePaths.find(p => fs.existsSync(p));
-
-    // Also scan recursively in public/uploads if not found yet
-    if (!foundLocalPath && fs.existsSync(path.join(process.cwd(), 'public', 'uploads'))) {
-      const findFileRecursive = (dir: string, targetName: string): string | null => {
-        try {
-          const entries = fs.readdirSync(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const full = path.join(dir, entry.name);
-            if (entry.isDirectory()) {
-              const res = findFileRecursive(full, targetName);
-              if (res) return res;
-            } else if (entry.name.toLowerCase() === targetName.toLowerCase()) {
-              return full;
-            }
-          }
-        } catch {}
-        return null;
-      };
-      foundLocalPath = findFileRecursive(path.join(process.cwd(), 'public', 'uploads'), path.basename(cleanPath));
-    }
-
-    if (foundLocalPath && fs.existsSync(foundLocalPath)) {
+    const foundLocalPath = findLocalUploadPath(decodedUrl);
+    if (foundLocalPath) {
       const buffer = fs.readFileSync(foundLocalPath);
-      let contentType = 'application/pdf';
-      if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(foundLocalPath)) {
-        const ext = foundLocalPath.split('.').pop()?.toLowerCase();
-        contentType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
-      } else if (/\.(dwg|dxf|cad|rvt|ifc)$/i.test(foundLocalPath)) {
-        contentType = 'application/octet-stream';
-      }
-      return new NextResponse(new Uint8Array(buffer) as any, {
-        status: 200,
-        headers: {
-          'Content-Type': contentType,
-          'Content-Disposition': 'inline',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=86400',
-        },
-      });
+      const contentType = resolveMime(foundLocalPath, buffer);
+      return buildFileResponse(buffer, contentType, contentDisposition);
     }
 
-    // 3. Fetch remote resource (signed Cloudinary if applicable to prevent 401 ACL/delivery restrictions)
-    let fetchUrl = decodedUrl;
-    if (!decodedUrl.startsWith('http://') && !decodedUrl.startsWith('https://')) {
-      const cloudName = process.env.CLOUDINARY_CLOUD_NAME || 'sbsymyo4';
-      fetchUrl = `https://res.cloudinary.com/${cloudName}/image/upload/project_drawings/${cleanPath}`;
+    // 3. Check local disk cache for previously fetched/uploaded remote files
+    const cached = readCachedFile(decodedUrl);
+    if (cached) {
+      const contentType = resolveMime(decodedUrl, cached.buffer, cached.contentType);
+      return buildFileResponse(cached.buffer, contentType, contentDisposition);
     }
 
-    const isCloudinary = fetchUrl.includes('cloudinary.com');
-    if (isCloudinary) {
-      const signed = getCloudinarySignedUrl(fetchUrl);
-      if (signed) {
-        fetchUrl = signed;
-      }
+    // 4. Fetch remote resource (with deduplication & disk caching)
+    const fetched = await fetchUpstreamWithDeduplication(decodedUrl, decodedUrl);
+    if (fetched) {
+      const contentType =
+        fetched.contentType === 'application/octet-stream'
+          ? resolveMime(decodedUrl, fetched.buffer, fetched.contentType)
+          : fetched.contentType;
+      return buildFileResponse(fetched.buffer, contentType, contentDisposition);
     }
 
-    let response: any = null;
-    try {
-      response = await fetch(fetchUrl);
-    } catch (netErr) {
-      console.warn(`[ProxyPDF] Upstream fetch to ${fetchUrl} failed:`, netErr);
+    // 5. Fallback PDF preview ONLY for inline PDF viewing when upstream is inaccessible
+    const cleanPath = decodedUrl.split('?')[0].toLowerCase();
+    if (!isDownload && (cleanPath.endsWith('.pdf') || decodedUrl.toLowerCase().includes('.pdf'))) {
+      const fileName = path.basename(cleanPath) || requestedFilename;
+      const fallbackBuffer = createFallbackPdfBuffer(fileName);
+      return buildFileResponse(fallbackBuffer, 'application/pdf', 'inline');
     }
 
-    // If signed URL failed or wasn't used and we received 401/403 on Cloudinary, attempt signed URL fallback
-    if (response && !response.ok && fetchUrl !== decodedUrl) {
-      console.warn(`[ProxyPDF] Signed fetch returned ${response.status}, retrying raw decodedUrl...`);
-      try {
-        const fallbackResponse = await fetch(decodedUrl);
-        if (fallbackResponse.ok) {
-          response = fallbackResponse;
-        }
-      } catch {}
-    } else if (response && !response.ok && isCloudinary && (response.status === 401 || response.status === 403)) {
-      const signed = getCloudinarySignedUrl(decodedUrl);
-      if (signed && signed !== fetchUrl) {
-        try {
-          const signedResponse = await fetch(signed);
-          if (signedResponse.ok) {
-            response = signedResponse;
-          }
-        } catch {}
-      }
-    }
-
-    if (!response || !response.ok) {
-      // If PDF preview requested and upstream is inaccessible, return valid inline fallback PDF
-      if (decodedUrl.toLowerCase().endsWith('.pdf') || decodedUrl.toLowerCase().includes('.pdf') || cleanPath.toLowerCase().endsWith('.pdf')) {
-        const fileName = path.basename(decodedUrl.split('?')[0]);
-        const fallbackBuffer = createFallbackPdfBuffer(fileName);
-        return new NextResponse(new Uint8Array(fallbackBuffer) as any, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Content-Disposition': 'inline',
-            'Access-Control-Allow-Origin': '*',
-            'Cache-Control': 'public, max-age=86400',
-          },
-        });
-      }
-      return NextResponse.json(
-        { success: false, message: `Failed to fetch upstream file (status ${response?.status || 'network error'})` },
-        { status: response?.status || 502 }
-      );
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    let contentType = response.headers.get('content-type') || 'application/pdf';
-    if (decodedUrl.endsWith('.pdf') || decodedUrl.includes('.pdf?') || decodedUrl.includes('format=pdf') || buffer.slice(0, 5).toString('utf8').startsWith('%PDF')) {
-      contentType = 'application/pdf';
-    } else if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(decodedUrl)) {
-      const ext = decodedUrl.split('.').pop()?.toLowerCase();
-      contentType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
-    } else if (/\.(docx?)$/i.test(decodedUrl)) {
-      contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    } else if (/\.(xlsx?)$/i.test(decodedUrl)) {
-      contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    } else if (/\.(dwg|dxf|cad|rvt|ifc)$/i.test(decodedUrl)) {
-      contentType = 'application/octet-stream';
-    }
-
-    return new NextResponse(new Uint8Array(buffer) as any, {
-      status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Content-Disposition': contentDisposition,
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400',
-      },
-    });
+    return NextResponse.json(
+      { success: false, message: 'Failed to retrieve requested file from storage.' },
+      { status: 502 }
+    );
   } catch (err: any) {
     console.error('[ProxyPDF] Error streaming document:', err);
-    try {
-      const { searchParams } = new URL(req.url);
-      const targetUrl = searchParams.get('url') || '';
-      if (targetUrl.toLowerCase().includes('.pdf')) {
-        const fileName = path.basename(targetUrl.split('?')[0]);
-        const fallbackBuffer = createFallbackPdfBuffer(fileName);
-        return new NextResponse(new Uint8Array(fallbackBuffer) as any, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Content-Disposition': 'inline',
-            'Access-Control-Allow-Origin': '*',
-            'Cache-Control': 'public, max-age=86400',
-          },
-        });
-      }
-    } catch {}
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
   }
 }

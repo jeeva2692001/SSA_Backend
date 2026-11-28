@@ -1,16 +1,50 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { InventoryService } from '../services/inventory.service';
+import { RbacService } from '../../rbac/services/rbac.service';
+
+const INVENTORY_ALLOWED_ROLES = [
+  'Super Admin',
+  'Super Administrator',
+  'Company',
+  'Admin',
+  'Branch',
+  'Project Manager',
+  'Manager',
+  'Procurement Specialist',
+];
 
 export class InventoryController {
   private service: InventoryService;
+  private rbacService: RbacService;
 
   constructor() {
     this.service = new InventoryService();
+    this.rbacService = new RbacService();
+  }
+
+  private async authorize(user: any, permission: 'Read' | 'Create' | 'Update' | 'Delete'): Promise<NextResponse | null> {
+    const roleClean = (user?.role || '').trim();
+    if (!INVENTORY_ALLOWED_ROLES.includes(roleClean)) {
+      return NextResponse.json(
+        { success: false, message: `Access Denied: Role (${roleClean || 'Unknown'}) is not authorized for Store & Inventory.` },
+        { status: 403 }
+      );
+    }
+    const allowed = await this.rbacService.checkUserPermission(user, permission);
+    if (!allowed) {
+      return NextResponse.json(
+        { success: false, message: `Access Denied: Your role (${roleClean}) lacks "${permission}" permission.` },
+        { status: 403 }
+      );
+    }
+    return null;
   }
 
   // --- Asset Endpoints ---
   async getAllAssets(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Read');
+      if (denied) return denied;
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
       const assetType = searchParams.get('assetType') || undefined;
@@ -49,6 +83,8 @@ export class InventoryController {
 
   async createAsset(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Create');
+      if (denied) return denied;
       const body = await req.json();
       const asset = await this.service.createAsset(body, {
         companyId: user?.companyId || 'COM-001',
@@ -66,6 +102,8 @@ export class InventoryController {
 
   async updateAsset(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Update');
+      if (denied) return denied;
       const body = await req.json();
       const updated = await this.service.updateAsset(id, body, {
         companyId: user?.companyId
@@ -83,8 +121,10 @@ export class InventoryController {
     }
   }
 
-  async deleteAsset(_req: NextRequest, id: string, _user: any) {
+  async deleteAsset(_req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Delete');
+      if (denied) return denied;
       const success = await this.service.deleteAsset(id);
       if (!success) {
         return NextResponse.json({ success: false, message: 'Asset not found.' }, { status: 404 });
@@ -98,6 +138,8 @@ export class InventoryController {
   // --- Material & Stock Endpoints ---
   async getAllMaterials(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Read');
+      if (denied) return denied;
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
       const category = searchParams.get('category') || undefined;
@@ -134,6 +176,8 @@ export class InventoryController {
 
   async createMaterial(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorize(user, 'Create');
+      if (denied) return denied;
       const body = await req.json();
       const material = await this.service.createMaterial(body, {
         companyId: user?.companyId || 'COM-001',
@@ -151,6 +195,8 @@ export class InventoryController {
 
   async updateMaterial(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Update');
+      if (denied) return denied;
       const body = await req.json();
       const updated = await this.service.updateMaterial(id, body, {
         companyId: user?.companyId
@@ -168,8 +214,10 @@ export class InventoryController {
     }
   }
 
-  async deleteMaterial(_req: NextRequest, id: string, _user: any) {
+  async deleteMaterial(_req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.authorize(user, 'Delete');
+      if (denied) return denied;
       const success = await this.service.deleteMaterial(id);
       if (!success) {
         return NextResponse.json({ success: false, message: 'Material not found.' }, { status: 404 });
