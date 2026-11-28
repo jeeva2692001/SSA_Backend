@@ -67,8 +67,9 @@ export async function POST(req: NextRequest) {
       const buffer = Buffer.from(arrayBuffer);
 
       const isDwgOrCad = /\.(dwg|dxf|cad|rvt|ifc)$/i.test(file.name) || file.type.includes('acad') || file.type.includes('dwg');
-      const isImageOrPdf = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(png|jpg|jpeg|webp|gif|svg|pdf)$/i.test(file.name);
-      const resourceType = isDwgOrCad ? 'raw' : (isImageOrPdf ? 'auto' : 'raw');
+      const isImage = file.type.startsWith('image/') || /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(file.name);
+      // For PDFs, Documents, and CAD drawings, use 'raw' in Cloudinary to avoid "Restricted Media Types" delivery block
+      const resourceType = isImage ? 'image' : 'raw';
 
       let fileUrl = '';
       let publicId = '';

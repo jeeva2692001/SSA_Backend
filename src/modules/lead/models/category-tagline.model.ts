@@ -1,3 +1,4 @@
+
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
 import { ProjectCategoryModel } from './project-category.model';
 
@@ -8,6 +9,9 @@ export class CategoryTaglineModel {
 
   @Column({ type: 'integer' })
   categoryId!: number;
+
+  @Column({ type: 'varchar', nullable: true })
+  companyId?: string | null; // null for system seeded taglines, company-scoped for custom taglines
 
   @ManyToOne(() => ProjectCategoryModel, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'categoryId' })

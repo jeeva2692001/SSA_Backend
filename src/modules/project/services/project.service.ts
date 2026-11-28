@@ -1659,6 +1659,9 @@ export class ProjectService {
     if ((updates as any).pmApprovedBy !== undefined) payload.pmApprovedBy = (updates as any).pmApprovedBy;
     if ((updates as any).pmApprovedAt !== undefined) payload.pmApprovedAt = (updates as any).pmApprovedAt;
     if ((updates as any).reviewHistory !== undefined) payload.reviewHistory = (updates as any).reviewHistory;
+    if ((updates as any).reworkRequestedBy !== undefined) (payload as any).reworkRequestedBy = (updates as any).reworkRequestedBy;
+    if ((updates as any).reworkRequestedAt !== undefined) (payload as any).reworkRequestedAt = (updates as any).reworkRequestedAt;
+    if ((updates as any).reworkNotes !== undefined) (payload as any).reworkNotes = (updates as any).reworkNotes;
 
     const isFinalising = updates.status && updates.status.trim().toLowerCase() === 'finalised';
     if (isFinalising) {

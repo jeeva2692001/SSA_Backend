@@ -828,7 +828,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('aud');
 
     if (companyId) {
-      qb.andWhere('(aud.companyId = :companyId OR aud.companyId IS NULL)', { companyId });
+      qb.andWhere('aud.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(TRIM(aud.project)) = LOWER(TRIM(:project))', { project });

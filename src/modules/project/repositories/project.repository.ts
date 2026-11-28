@@ -114,19 +114,23 @@ export class ProjectRepository {
   }
 
   async findProjectById(id: string, companyId?: string): Promise<ProjectModel | null> {
-    const where: any = { id };
     if (companyId) {
-      where.companyId = companyId;
+      const qb = this.projectRepo().createQueryBuilder('project')
+        .where('project.id = :id', { id })
+        .andWhere('(project.companyId = :companyId OR project.companyId IS NULL)', { companyId });
+      return await qb.getOne();
     }
-    return await this.projectRepo().findOne({ where });
+    return await this.projectRepo().findOne({ where: { id } });
   }
 
   async findProjectByCode(projectCode: string, companyId?: string): Promise<ProjectModel | null> {
-    const where: any = { projectCode };
     if (companyId) {
-      where.companyId = companyId;
+      const qb = this.projectRepo().createQueryBuilder('project')
+        .where('project.projectCode = :projectCode', { projectCode })
+        .andWhere('(project.companyId = :companyId OR project.companyId IS NULL)', { companyId });
+      return await qb.getOne();
     }
-    return await this.projectRepo().findOne({ where });
+    return await this.projectRepo().findOne({ where: { projectCode } });
   }
 
   async updateProject(id: string, updates: Partial<ProjectModel>): Promise<ProjectModel> {

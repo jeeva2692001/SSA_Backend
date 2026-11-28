@@ -1,13 +1,14 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn, Index } from 'typeorm';
 import { ProjectCategoryModel } from './project-category.model';
 
 @Entity('leads')
+@Index(['companyId', 'leadId'], { unique: true })
 export class LeadModel {
   @PrimaryGeneratedColumn()
   id!: number;
 
-  @Column({ type: 'varchar', unique: true })
-  leadId!: string; // e.g. "LEAD-001"
+  @Column({ type: 'varchar' })
+  leadId!: string; // e.g. "LEAD-001" (unique per company)
 
   @Column({ type: 'varchar' })
   companyId!: string; // Scopes lead to Company level
