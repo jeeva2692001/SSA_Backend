@@ -3,6 +3,8 @@ import { AssetModel, AssetStatus, AssetType } from '../models/asset.model';
 import { MaterialStockModel, MaterialStatus } from '../models/material.model';
 import { Repository, Like, FindOptionsWhere } from 'typeorm';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface AssetFilterOptions {
   companyId?: string;
   branchId?: string | null;
@@ -90,13 +92,14 @@ export class InventoryRepository {
 
   async findAssetByIdOrTag(idOrTag: string): Promise<AssetModel | null> {
     const repo = await this.getAssetRepo();
-    return await repo.findOne({
-      where: [
-        { id: idOrTag },
-        { assetId: idOrTag },
-        { assetCode: idOrTag }
-      ]
-    });
+    const where: FindOptionsWhere<AssetModel>[] = [
+      { assetId: idOrTag },
+      { assetCode: idOrTag },
+    ];
+    if (UUID_REGEX.test(idOrTag)) {
+      where.unshift({ id: idOrTag });
+    }
+    return await repo.findOne({ where });
   }
 
   async createAsset(data: Partial<AssetModel>): Promise<AssetModel> {
@@ -175,12 +178,13 @@ export class InventoryRepository {
 
   async findMaterialByIdOrCode(idOrCode: string): Promise<MaterialStockModel | null> {
     const repo = await this.getMaterialRepo();
-    return await repo.findOne({
-      where: [
-        { id: idOrCode },
-        { materialCode: idOrCode }
-      ]
-    });
+    const where: FindOptionsWhere<MaterialStockModel>[] = [
+      { materialCode: idOrCode },
+    ];
+    if (UUID_REGEX.test(idOrCode)) {
+      where.unshift({ id: idOrCode });
+    }
+    return await repo.findOne({ where });
   }
 
   async createMaterial(data: Partial<MaterialStockModel>): Promise<MaterialStockModel> {
@@ -222,7 +226,7 @@ export class InventoryRepository {
 
   async getNextMaterialCode(): Promise<string> {
     const repo = await this.getMaterialRepo();
-    const materials = await repo.find({ order: { createdAt: 'DESC' }, take: 20 });
+    const materials = await repo.find({ select: { materialCode: true } });
     let maxNum = 800;
     for (const m of materials) {
       if (m.materialCode && m.materialCode.startsWith('MAT-')) {
@@ -230,6 +234,12 @@ export class InventoryRepository {
         if (!isNaN(num) && num > maxNum) maxNum = num;
       }
     }
-    return `MAT-${maxNum + 1}`;
+    let nextNum = maxNum + 1;
+    let candidate = `MAT-${nextNum}`;
+    while (await repo.findOne({ where: { materialCode: candidate } })) {
+      nextNum++;
+      candidate = `MAT-${nextNum}`;
+    }
+    return candidate;
   }
 }

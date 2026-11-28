@@ -13,14 +13,35 @@ export class EmployeeRepository {
     return await repo.find({ where: { companyId }, order: { id: 'ASC' } });
   }
 
-  async findByEmployeeId(employeeId: string): Promise<EmployeeModel | null> {
+  async findByEmployeeId(employeeId: string, companyId?: string): Promise<EmployeeModel | null> {
     const repo = await this.getRepository();
+    if (companyId) {
+      return await repo.findOne({ where: { employeeId, companyId } });
+    }
     return await repo.findOne({ where: { employeeId } });
   }
 
   async findByEmailAndCompanyId(email: string, companyId: string): Promise<EmployeeModel | null> {
     const repo = await this.getRepository();
-    return await repo.findOne({ where: { email, companyId } });
+    return await repo.createQueryBuilder('employee')
+      .where('TRIM(LOWER(employee.email)) = :email', { email: email.trim().toLowerCase() })
+      .andWhere('employee.companyId = :companyId', { companyId })
+      .getOne();
+  }
+
+  async findByNameAndCompanyId(name: string, companyId: string): Promise<EmployeeModel | null> {
+    const repo = await this.getRepository();
+    return await repo.createQueryBuilder('employee')
+      .where('TRIM(LOWER(employee.name)) = :name', { name: name.trim().toLowerCase() })
+      .andWhere('employee.companyId = :companyId', { companyId })
+      .getOne();
+  }
+
+  async findAllByEmail(email: string): Promise<EmployeeModel[]> {
+    const repo = await this.getRepository();
+    return await repo.createQueryBuilder('employee')
+      .where('TRIM(LOWER(employee.email)) = :email', { email: email.trim().toLowerCase() })
+      .getMany();
   }
 
   async findByEmail(email: string): Promise<EmployeeModel | null> {
@@ -41,12 +62,14 @@ export class EmployeeRepository {
     return await repo.save(employee);
   }
 
-  async getNextEmployeeId(): Promise<string> {
+  async getNextEmployeeId(companyId?: string): Promise<string> {
     const repo = await this.getRepository();
-    const employees = await repo.find();
+    const employees = companyId
+      ? await repo.find({ where: { companyId } })
+      : await repo.find();
     let maxNum = 0;
     for (const emp of employees) {
-      const match = emp.employeeId.match(/^EMP-(\d+)$/);
+      const match = emp.employeeId.match(/^EMP-(\d+)$/i);
       if (match) {
         const num = parseInt(match[1], 10);
         if (num > maxNum) {
@@ -57,9 +80,11 @@ export class EmployeeRepository {
     return `EMP-${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  async deleteByEmployeeId(employeeId: string): Promise<boolean> {
+  async deleteByEmployeeId(employeeId: string, companyId?: string): Promise<boolean> {
     const repo = await this.getRepository();
-    const result = await repo.delete({ employeeId });
+    const result = companyId
+      ? await repo.delete({ employeeId, companyId })
+      : await repo.delete({ employeeId });
     return (result.affected ?? 0) > 0;
   }
 

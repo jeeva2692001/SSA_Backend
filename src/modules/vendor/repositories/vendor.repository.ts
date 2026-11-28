@@ -69,19 +69,23 @@ export class VendorRepository {
     return await repo.findOne({ where: { id } });
   }
 
-  async findByCode(vendorCode: string): Promise<VendorModel | null> {
+  async findByCode(vendorCode: string, companyId?: string): Promise<VendorModel | null> {
     const repo = await this.getRepo();
+    if (companyId) {
+      return await repo.findOne({ where: { vendorCode, companyId } });
+    }
     return await repo.findOne({ where: { vendorCode } });
   }
 
-  async findByIdOrCode(idOrCode: string): Promise<VendorModel | null> {
+  async findByIdOrCode(idOrCode: string, companyId?: string): Promise<VendorModel | null> {
     const repo = await this.getRepo();
-    return await repo.findOne({
-      where: [
-        { id: idOrCode },
-        { vendorCode: idOrCode }
-      ]
-    });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+    const where: FindOptionsWhere<VendorModel>[] = [];
+    if (isUuid) {
+      where.push(companyId ? { id: idOrCode, companyId } : { id: idOrCode });
+    }
+    where.push(companyId ? { vendorCode: idOrCode, companyId } : { vendorCode: idOrCode });
+    return await repo.findOne({ where });
   }
 
   async create(data: Partial<VendorModel>): Promise<VendorModel> {
@@ -110,12 +114,13 @@ export class VendorRepository {
     return await repo.count({ where });
   }
 
-  async getNextVendorCode(_companyId?: string): Promise<string> {
+  async getNextVendorCode(companyId?: string): Promise<string> {
     const repo = await this.getRepo();
     const year = new Date().getFullYear();
     const prefix = `VEN-${year}-`;
 
     const allVendors = await repo.find({
+      where: companyId ? { companyId } : {},
       select: { vendorCode: true }
     });
 
@@ -145,7 +150,7 @@ export class VendorRepository {
       candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;
     }
 
-    while (await repo.findOne({ where: { vendorCode: candidate } })) {
+    while (await repo.findOne({ where: companyId ? { vendorCode: candidate, companyId } : { vendorCode: candidate } })) {
       existingCodes.add(candidate.toUpperCase());
       nextSeq++;
       candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;

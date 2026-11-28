@@ -122,6 +122,7 @@ export class TaskService {
       priority?: string;
       status?: string;
       assignedToId?: string;
+      ownerScope?: { employeeId?: string; name?: string };
     } = {}
   ): Promise<TaskModel[]> {
     const companyId = context.companyId || 'COM-001';
@@ -133,7 +134,8 @@ export class TaskService {
       projectCode: options.projectCode,
       priority: options.priority,
       status: options.status,
-      assignedToId: options.assignedToId
+      assignedToId: options.assignedToId,
+      ownerScope: options.ownerScope
     };
 
     return await this.taskRepo.findAll(filterOptions);

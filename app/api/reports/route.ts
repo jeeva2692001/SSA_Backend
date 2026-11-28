@@ -9,7 +9,10 @@ export async function GET(req: NextRequest) {
     try {
       const { searchParams } = new URL(req.url);
       const reportType = searchParams.get('type') || 'all'; // 'revenue' | 'employee' | 'lead' | 'client' | 'project' | 'all'
-      const branchId = searchParams.get('branchId') || user.branchId;
+      const rawBranchId = searchParams.get('branchId');
+      const branchId = user?.role === 'Branch'
+        ? (user?.branchId || undefined)
+        : (rawBranchId && rawBranchId !== 'All Branches' ? rawBranchId : undefined);
       const fiscalYear = searchParams.get('fiscalYear') || undefined;
       const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : user.id);
 

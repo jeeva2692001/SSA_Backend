@@ -6,6 +6,22 @@ export class ProjectController {
   private projectService = new ProjectService();
   private rbacService = new RbacService();
 
+  private async authorizeMutation(
+    user: any,
+    permission: 'Create' | 'Update' | 'Delete' | 'Approve',
+    clientDenyMessage: string,
+    rbacDenyMessage: string
+  ): Promise<NextResponse | null> {
+    if ((user?.role || '').trim() === 'Client') {
+      return NextResponse.json({ success: false, message: clientDenyMessage }, { status: 403 });
+    }
+    const allowed = await this.rbacService.checkUserPermission(user, permission);
+    if (!allowed) {
+      return NextResponse.json({ success: false, message: rbacDenyMessage }, { status: 403 });
+    }
+    return null;
+  }
+
   private getCompanyId(user: any, searchParams?: URLSearchParams): string | undefined {
     if (user?.role === 'Super Admin') {
       return searchParams?.get('companyId') || undefined;
@@ -110,6 +126,13 @@ export class ProjectController {
 
   async resendClientCredentials(req: NextRequest, projectId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Update',
+        'Access Denied: Clients cannot resend portal credentials.',
+        'Access Denied: You do not have permission to resend client credentials.'
+      );
+      if (denied) return denied;
       const body = await req.json().catch(() => ({}));
       const result = await this.projectService.resendClientCredentials(projectId, body?.email);
       return NextResponse.json(result);
@@ -149,6 +172,13 @@ export class ProjectController {
 
   async createDiscipline(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Create',
+        'Access Denied: Clients cannot create disciplines.',
+        'Access Denied: You do not have permission to create disciplines.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       if (!body.code || !body.name) {
         return NextResponse.json({ success: false, message: 'Discipline Code and Name are required.' }, { status: 400 });
@@ -216,6 +246,13 @@ export class ProjectController {
 
   async createProjectDrawing(req: NextRequest, projectId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Create',
+        'Access Denied: Clients cannot upload or add project drawings.',
+        'Access Denied: You do not have permission to add project drawings.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       const companyId = this.getCompanyId(user);
       const drawing = await this.projectService.createProjectDrawing(projectId, body, companyId);
@@ -278,8 +315,13 @@ export class ProjectController {
 
   async addDrawingRevision(req: NextRequest, drawingId: string, user: any) {
     try {
-      if (user?.role === 'Client') {
+      if ((user?.role || '').trim() === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot upload revisions to drawings.' }, { status: 403 });
+      }
+      const canCreate = await this.rbacService.checkUserPermission(user, 'Create');
+      const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
+      if (!canCreate && !canUpdate) {
+        return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to upload drawing revisions.' }, { status: 403 });
       }
       const body = await req.json();
       const updatedDrawing = await this.projectService.addDrawingRevision({
@@ -308,6 +350,13 @@ export class ProjectController {
 
   async saveDrawingType(req: NextRequest, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Update',
+        'Access Denied: Clients cannot modify drawing types.',
+        'Access Denied: You do not have permission to configure drawing types.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       const dt = await this.projectService.saveDrawingType(body);
       return NextResponse.json({ success: true, data: dt });
@@ -331,6 +380,13 @@ export class ProjectController {
 
   async createFolder(req: NextRequest, projectId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Create',
+        'Access Denied: Clients cannot create project folders.',
+        'Access Denied: You do not have permission to create project folders.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       if (!body.name || !body.name.trim()) {
         return NextResponse.json({ success: false, message: 'Folder name is required.' }, { status: 400 });
@@ -365,6 +421,13 @@ export class ProjectController {
 
   async renameFolder(req: NextRequest, folderId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Update',
+        'Access Denied: Clients cannot rename project folders.',
+        'Access Denied: You do not have permission to rename project folders.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       if (!body.name || !body.name.trim()) {
         return NextResponse.json({ success: false, message: 'New folder name is required.' }, { status: 400 });
@@ -392,6 +455,13 @@ export class ProjectController {
 
   async deleteFolder(req: NextRequest, folderId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Delete',
+        'Access Denied: Clients cannot delete project folders.',
+        'Access Denied: You do not have permission to delete project folders.'
+      );
+      if (denied) return denied;
       const ok = await this.projectService.deleteFolder(folderId);
       if (!ok) {
         return NextResponse.json({ success: false, message: 'Folder not found.' }, { status: 404 });
@@ -405,6 +475,13 @@ export class ProjectController {
 
   async initProjectFolderHierarchy(req: NextRequest, projectId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Create',
+        'Access Denied: Clients cannot initialize project folder templates.',
+        'Access Denied: You do not have permission to initialize project folders.'
+      );
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const folders = await this.projectService.initProjectFolderHierarchy(
         projectId,
@@ -434,6 +511,13 @@ export class ProjectController {
 
   async createProjectFile(req: NextRequest, projectId: string, user: any) {
     try {
+      const denied = await this.authorizeMutation(
+        user,
+        'Create',
+        'Access Denied: Clients cannot add or upload project files.',
+        'Access Denied: You do not have permission to upload project files.'
+      );
+      if (denied) return denied;
       const body = await req.json();
       if (!body.folderId || !body.fileName || !body.filePath) {
         return NextResponse.json({
@@ -523,6 +607,27 @@ export class ProjectController {
       const body = await req.json();
       if (!body.action) {
         return NextResponse.json({ success: false, message: 'Approval action is required.' }, { status: 400 });
+      }
+      const actionUpper = String(body.action || '').trim().toUpperCase();
+      const roleClean = (user?.role || '').trim();
+      if (roleClean === 'Client') {
+        if (!['CLIENT_APPROVE', 'CLIENT_REJECT'].includes(actionUpper)) {
+          return NextResponse.json(
+            { success: false, message: 'Access Denied: Clients can only perform client sign-off or revision requests on dispatched deliverables.' },
+            { status: 403 }
+          );
+        }
+      } else if (actionUpper === 'SUBMIT_L1') {
+        const canCreate = await this.rbacService.checkUserPermission(user, 'Create');
+        const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
+        if (!canCreate && !canUpdate) {
+          return NextResponse.json({ success: false, message: 'Access Denied: Your role cannot submit files for review.' }, { status: 403 });
+        }
+      } else {
+        const canApprove = await this.rbacService.checkUserPermission(user, 'Approve');
+        if (!canApprove) {
+          return NextResponse.json({ success: false, message: 'Access Denied: Your role lacks Approve permission.' }, { status: 403 });
+        }
       }
 
       const updatedFile = await this.projectService.handleFileApprovalAction(

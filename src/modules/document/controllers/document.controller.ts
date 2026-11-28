@@ -1,14 +1,64 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DocumentService } from '../services/document.service';
+import { RbacService } from '../../rbac/services/rbac.service';
 
 export class DocumentController {
   private documentService = new DocumentService();
+  private rbacService = new RbacService();
+
+  private async ensurePermission(
+    user: any,
+    permission: 'Create' | 'Read' | 'Update' | 'Delete' | 'Approve' | 'Export'
+  ): Promise<NextResponse | null> {
+    const allowed = await this.rbacService.checkUserPermission(user, permission);
+    if (!allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Access Denied: Your assigned role (${user?.role}) lacks "${permission}" permission.`,
+        },
+        { status: 403 }
+      );
+    }
+    return null;
+  }
 
   private getCompanyId(user: any, searchParams?: URLSearchParams): string | undefined {
     if (user?.role === 'Super Admin') {
       return searchParams?.get('companyId') || undefined;
     }
     return user?.companyId || undefined;
+  }
+
+  private async parseJsonBody(req: NextRequest): Promise<{ body?: any; error?: NextResponse }> {
+    try {
+      const raw = await req.text();
+      if (!raw || !raw.trim()) {
+        return {
+          error: NextResponse.json(
+            { success: false, message: 'Request body is required and must be valid JSON.' },
+            { status: 400 }
+          ),
+        };
+      }
+      const body = JSON.parse(raw);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return {
+          error: NextResponse.json(
+            { success: false, message: 'Request body must be a valid JSON object.' },
+            { status: 400 }
+          ),
+        };
+      }
+      return { body };
+    } catch {
+      return {
+        error: NextResponse.json(
+          { success: false, message: 'Invalid JSON syntax in request body.' },
+          { status: 400 }
+        ),
+      };
+    }
   }
 
   // ==========================================
@@ -29,11 +79,15 @@ export class DocumentController {
 
   async createBrief(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.title) {
         return NextResponse.json({ success: false, message: 'Brief Title is required.' }, { status: 400 });
       }
-      if (!body.author || !body.author.trim()) {
+      if (!body.author || typeof body.author !== 'string' || !body.author.trim()) {
         return NextResponse.json({ success: false, message: 'Author / Prepared By name is required.' }, { status: 400 });
       }
 
@@ -61,9 +115,13 @@ export class DocumentController {
 
   async updateBrief(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
 
-      if (body.author !== undefined && !body.author.trim()) {
+      if (body.author !== undefined && (typeof body.author !== 'string' || !body.author.trim())) {
         return NextResponse.json({ success: false, message: 'Author / Prepared By name cannot be empty.' }, { status: 400 });
       }
 
@@ -91,6 +149,8 @@ export class DocumentController {
 
   async deleteBrief(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteBrief(id, companyId);
       if (!success) {
@@ -121,11 +181,15 @@ export class DocumentController {
 
   async createMom(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.title) {
         return NextResponse.json({ success: false, message: 'MOM Title is required.' }, { status: 400 });
       }
-      if (!body.host || !body.host.trim()) {
+      if (!body.host || typeof body.host !== 'string' || !body.host.trim()) {
         return NextResponse.json({ success: false, message: 'Meeting Host / Lead Architect name is required. Please manually enter the host name.' }, { status: 400 });
       }
 
@@ -153,9 +217,13 @@ export class DocumentController {
 
   async updateMom(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
 
-      if (body.host !== undefined && !body.host.trim()) {
+      if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim())) {
         return NextResponse.json({ success: false, message: 'Meeting Host / Lead Architect name cannot be empty.' }, { status: 400 });
       }
 
@@ -183,6 +251,8 @@ export class DocumentController {
 
   async deleteMom(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteMom(id, companyId);
       if (!success) {
@@ -213,13 +283,17 @@ export class DocumentController {
 
   async createSiteReport(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.title) {
         return NextResponse.json({ success: false, message: 'Site Report Title is required.' }, { status: 400 });
       }
 
       // Field Inspector / QA Engineer Validation (BUG-035: TC-SSA-DOC-SITE-042)
-      if (!body.inspector || !body.inspector.trim()) {
+      if (!body.inspector || typeof body.inspector !== 'string' || !body.inspector.trim()) {
         return NextResponse.json({
           success: false,
           message: 'Field Inspector / QA Engineer name is required. Please manually enter the inspector name.'
@@ -284,10 +358,14 @@ export class DocumentController {
 
   async updateSiteReport(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
 
       // Field Inspector / QA Engineer Validation (BUG-035: TC-SSA-DOC-SITE-042)
-      if (body.inspector !== undefined && (!body.inspector || !body.inspector.trim())) {
+      if (body.inspector !== undefined && (!body.inspector || typeof body.inspector !== 'string' || !body.inspector.trim())) {
         return NextResponse.json({
           success: false,
           message: 'Field Inspector / QA Engineer name is required. Please manually enter the inspector name.'
@@ -352,6 +430,8 @@ export class DocumentController {
 
   async deleteSiteReport(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteSiteReport(id, companyId);
       if (!success) {
@@ -382,7 +462,11 @@ export class DocumentController {
 
   async createMaterialApproval(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.materialName) {
         return NextResponse.json({ success: false, message: 'Material Name is required.' }, { status: 400 });
       }
@@ -397,7 +481,11 @@ export class DocumentController {
 
   async reviewMaterialApproval(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Approve');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       const companyId = this.getCompanyId(user);
       const reviewed = await this.documentService.reviewMaterialApproval(id, body, companyId, user);
       return NextResponse.json({ success: true, data: reviewed });
@@ -409,7 +497,11 @@ export class DocumentController {
 
   async updateMaterialApproval(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       const companyId = this.getCompanyId(user);
       const updated = await this.documentService.updateMaterialApproval(id, body, companyId);
       return NextResponse.json({ success: true, data: updated });
@@ -421,6 +513,8 @@ export class DocumentController {
 
   async deleteMaterialApproval(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteMaterialApproval(id, companyId);
       if (!success) {
@@ -451,7 +545,11 @@ export class DocumentController {
 
   async createQaqcChecklist(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.title) {
         return NextResponse.json({ success: false, message: 'Checklist Title is required.' }, { status: 400 });
       }
@@ -466,7 +564,11 @@ export class DocumentController {
 
   async updateQaqcChecklist(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       const companyId = this.getCompanyId(user);
       const updated = await this.documentService.updateQaqcChecklist(id, body, companyId);
       return NextResponse.json({ success: true, data: updated });
@@ -478,6 +580,8 @@ export class DocumentController {
 
   async deleteQaqcChecklist(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteQaqcChecklist(id, companyId);
       if (!success) {
@@ -508,7 +612,11 @@ export class DocumentController {
 
   async createQaqcAudit(req: NextRequest, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Create');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
       if (!body.checklistId) {
         return NextResponse.json({ success: false, message: 'Checklist ID is required to execute an audit.' }, { status: 400 });
       }
@@ -537,7 +645,11 @@ export class DocumentController {
 
   async updateQaqcAudit(req: NextRequest, id: string, user: any) {
     try {
-      const body = await req.json();
+      const denied = await this.ensurePermission(user, 'Update');
+      if (denied) return denied;
+      const parsed = await this.parseJsonBody(req);
+      if (parsed.error) return parsed.error;
+      const body = parsed.body;
 
       // File Format Validation for attached audit sheet
       if (body.fileName) {
@@ -563,6 +675,8 @@ export class DocumentController {
 
   async deleteQaqcAudit(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await this.ensurePermission(user, 'Delete');
+      if (denied) return denied;
       const companyId = this.getCompanyId(user);
       const success = await this.documentService.deleteQaqcAudit(id, companyId);
       if (!success) {
