@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authMiddleware } from '../../../../src/modules/auth/middlewares/auth.middleware';
 import { OpportunityService } from '../../../../src/modules/lead/services/opportunity.service';
 import { ClientRepository } from '../../../../src/modules/client/repositories/client.repository';
+import { RbacService } from '../../../../src/modules/rbac/services/rbac.service';
+import { authorizeRbacAction, isManagementRole, isAdminRole } from '../../../../src/modules/rbac/utils/accessGuard';
 
 const opportunityService = new OpportunityService();
 const clientRepo = new ClientRepository();
+const rbacService = new RbacService();
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  return await authMiddleware(req, async () => {
+  return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Read', { blockClient: true });
+      if (denied) return denied;
+
       const { id } = await params;
       const opp = await opportunityService.getById(id);
       if (!opp) {
@@ -24,7 +30,20 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Update', { blockClient: true });
+      if (denied) return denied;
+
       const { id } = await params;
+      if (!isManagementRole(user?.role)) {
+        const existing = await opportunityService.getById(id);
+        if (existing && String((existing as any).assignedEmployeeId || '') !== String(user?.userId || user?.id || '')) {
+          return NextResponse.json(
+            { success: false, message: 'Forbidden: Employees cannot edit or overwrite Admin-managed opportunities.' },
+            { status: 403 }
+          );
+        }
+      }
+
       const body = await req.json();
       const userContext = user ? {
         companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' || user.role === 'Admin' ? 'COM-001' : user.id)),
@@ -54,7 +73,20 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Update', { blockClient: true });
+      if (denied) return denied;
+
       const { id } = await params;
+      if (!isManagementRole(user?.role)) {
+        const existing = await opportunityService.getById(id);
+        if (existing && String((existing as any).assignedEmployeeId || '') !== String(user?.userId || user?.id || '')) {
+          return NextResponse.json(
+            { success: false, message: 'Forbidden: Employees cannot modify Admin-managed opportunity stages.' },
+            { status: 403 }
+          );
+        }
+      }
+
       const body = await req.json();
       const { stage, probability } = body;
 
@@ -88,8 +120,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  return await authMiddleware(req, async () => {
+  return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Delete', {
+        blockClient: true,
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can delete opportunities.'
+      });
+      if (denied) return denied;
+
       const { id } = await params;
       const success = await opportunityService.delete(id);
       return NextResponse.json({ success }, { status: 200 });

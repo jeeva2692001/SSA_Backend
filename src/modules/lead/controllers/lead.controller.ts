@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { LeadService } from '../services/lead.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { authorizeRbacAction, isManagementRole, isAdminCreatorLabel } from '../../rbac/utils/accessGuard';
 
 export class LeadController {
   private leadService: LeadService;
@@ -177,13 +178,11 @@ export class LeadController {
 
   async createLead(req: NextRequest, user: any) {
     try {
-      const canCreate = await this.rbacService.checkUserPermission(user, 'Create');
-      if (!canCreate) {
-        return NextResponse.json(
-          { success: false, message: 'Forbidden: Insufficient permissions to create leads (requires "Create" permission).' },
-          { status: 403 }
-        );
-      }
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        blockClient: true,
+        message: 'Forbidden: Insufficient permissions to create leads (requires "Create" permission).'
+      });
+      if (denied) return denied;
 
       const body = await req.json();
       const { categoryValues, ...leadData } = body;
@@ -205,6 +204,9 @@ export class LeadController {
 
   async getAllLeads(req: NextRequest, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', { blockClient: true });
+      if (denied) return denied;
+
       const userContext = {
         companyId: user.companyId || '',
         branchId: user.branchId || null,
@@ -220,6 +222,9 @@ export class LeadController {
 
   async getLeadById(req: NextRequest, id: number, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', { blockClient: true });
+      if (denied) return denied;
+
       const userContext = {
         companyId: user.companyId || '',
         branchId: user.branchId || null,
@@ -236,22 +241,32 @@ export class LeadController {
 
   async updateLead(req: NextRequest, id: number, user: any) {
     try {
-      const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
-      if (!canUpdate) {
-        return NextResponse.json(
-          { success: false, message: 'Forbidden: Insufficient permissions to update leads (requires "Update" permission).' },
-          { status: 403 }
-        );
-      }
-
-      const body = await req.json();
-      const { categoryValues, ...leadData } = body;
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        blockClient: true,
+        message: 'Forbidden: Insufficient permissions to update leads (requires "Update" permission).'
+      });
+      if (denied) return denied;
 
       const userContext = {
         companyId: user.companyId || '',
         branchId: user.branchId || null,
         role: user.role
       };
+
+      if (!isManagementRole(user?.role)) {
+        const existingLead = await this.leadService.getLeadById(id, userContext);
+        const creator = String((existingLead as any)?.createdBy || '').trim();
+        const actorId = String(user?.userId || user?.id || '').trim();
+        if (!creator || isAdminCreatorLabel(creator) || (actorId && creator !== actorId)) {
+          return NextResponse.json(
+            { success: false, message: 'Forbidden: Employees cannot edit or overwrite Admin-created lead records.' },
+            { status: 403 }
+          );
+        }
+      }
+
+      const body = await req.json();
+      const { categoryValues, ...leadData } = body;
 
       const result = await this.leadService.updateLead(id, leadData, categoryValues || {}, userContext);
       return NextResponse.json({ success: true, data: result });
@@ -263,6 +278,9 @@ export class LeadController {
 
   async getLeadDeliverables(req: NextRequest, id: number, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', { blockClient: true });
+      if (denied) return denied;
+
       const userContext = {
         companyId: user.companyId || '',
         branchId: user.branchId || null,
@@ -279,13 +297,12 @@ export class LeadController {
 
   async deleteLead(req: NextRequest, id: number, user: any) {
     try {
-      const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
-      if (!canDelete) {
-        return NextResponse.json(
-          { success: false, message: 'Forbidden: Insufficient permissions to delete leads (requires "Delete" permission).' },
-          { status: 403 }
-        );
-      }
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Delete', {
+        blockClient: true,
+        managementOnly: true,
+        message: 'Forbidden: Only Administrators or Management can delete leads.'
+      });
+      if (denied) return denied;
 
       const userContext = {
         companyId: user.companyId || '',
@@ -303,6 +320,13 @@ export class LeadController {
 
   async convertLeadToClient(req: NextRequest, id: number, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        blockClient: true,
+        managementOnly: true,
+        message: 'Forbidden: Only Administrators or Management can convert leads to clients.'
+      });
+      if (denied) return denied;
+
       const userContext = {
         companyId: user.companyId || '',
         branchId: user.branchId || null,

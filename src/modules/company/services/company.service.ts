@@ -150,7 +150,10 @@ export class CompanyService {
     return company;
   }
 
-  async registerCompany(companyData: Partial<CompanyModel>): Promise<CompanyModel> {
+  async registerCompany(
+    companyData: Partial<CompanyModel>,
+    portalUrl?: string
+  ): Promise<CompanyModel & { emailDelivery?: { sent: boolean; simulated: boolean; recipient: string; error?: string } }> {
     if (!companyData.name || !companyData.email || !companyData.address || !companyData.contactPerson || !companyData.mobileNumber || !companyData.password || !companyData.gstNo || !companyData.panNo) {
       throw new Error('Missing required company fields.');
     }
@@ -303,19 +306,38 @@ export class CompanyService {
       console.error('[CompanyService] Failed to seed default RBAC matrix for new company:', rbacErr?.message || rbacErr);
     }
 
+    let emailDelivery: { sent: boolean; simulated: boolean; recipient: string; error?: string } = {
+      sent: false,
+      simulated: true,
+      recipient: createdCompany.email,
+    };
+
     try {
-      await emailService.sendCompanyWelcomeCredentialsEmail({
+      const deliveryResult = await emailService.sendCompanyWelcomeCredentialsEmail({
         companyEmail: createdCompany.email,
         companyName: createdCompany.name,
         companyId: createdCompany.companyId,
         contactPerson: createdCompany.contactPerson,
         password: rawPassword,
+        portalUrl,
       });
+      emailDelivery = {
+        sent: !!deliveryResult.success && !deliveryResult.simulated,
+        simulated: !!deliveryResult.simulated,
+        recipient: createdCompany.email,
+        ...(deliveryResult.error ? { error: deliveryResult.error } : {}),
+      };
     } catch (mailErr: any) {
       console.error('[CompanyService] Failed to send company welcome credentials email:', mailErr?.message || mailErr);
+      emailDelivery = {
+        sent: false,
+        simulated: false,
+        recipient: createdCompany.email,
+        error: mailErr?.message || 'Failed to send email.',
+      };
     }
 
-    return createdCompany;
+    return Object.assign(createdCompany, { emailDelivery });
   }
 
   async updateCompany(companyId: string, companyData: Partial<CompanyModel>): Promise<CompanyModel> {
