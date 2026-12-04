@@ -65,7 +65,7 @@ export class InventoryRepository {
     if (options.department && options.department !== 'ALL') baseWhere.department = options.department;
 
     const companyTargets = options.companyId
-      ? (options.companyId !== 'COM-001' ? [options.companyId, 'COM-001'] : ['COM-001'])
+      ? [options.companyId]
       : [undefined];
 
     const whereClauses: FindOptionsWhere<AssetModel>[] = [];
@@ -153,7 +153,7 @@ export class InventoryRepository {
     if (options.status && options.status !== 'ALL') baseWhere.status = options.status as MaterialStatus;
 
     const companyTargets = options.companyId
-      ? (options.companyId !== 'COM-001' ? [options.companyId, 'COM-001'] : ['COM-001'])
+      ? [options.companyId]
       : [undefined];
 
     const whereClauses: FindOptionsWhere<MaterialStockModel>[] = [];

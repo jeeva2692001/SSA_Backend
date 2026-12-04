@@ -262,7 +262,11 @@ export class LeadRepository {
       if (branchId) {
         query.andWhere('lead.branchId = :branchId', { branchId });
       }
-    } else if (role !== 'Super Admin' && role !== 'Employee') {
+    } else if (role === 'Employee') {
+      if (companyId) {
+        query.andWhere('lead.companyId = :companyId', { companyId });
+      }
+    } else if (role !== 'Super Admin' && role !== 'Super Administrator') {
       // Default fallback: limit to own company for security
       query.andWhere('lead.companyId = :companyId', { companyId });
     }

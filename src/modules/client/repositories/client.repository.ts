@@ -25,10 +25,7 @@ export class ClientRepository {
     const qb = repo.createQueryBuilder('client').orderBy('client.createdAt', 'DESC');
 
     if (companyId) {
-      qb.andWhere('(client.companyId = :companyId OR client.companyId IS NULL OR client.companyId = :defCom)', {
-        companyId,
-        defCom: 'COM-001'
-      });
+      qb.andWhere('client.companyId = :companyId', { companyId });
     }
 
     if (branchId) {
@@ -151,27 +148,41 @@ export class ClientRepository {
   }
 
   // Relations: Leads for a client
-  async findLeadsByClientId(clientId: string, clientName?: string): Promise<LeadModel[]> {
+  async findLeadsByClientId(clientId: string, clientName?: string, companyId?: string): Promise<LeadModel[]> {
     const repo = await this.getLeadRepo();
     const query = repo.createQueryBuilder('lead')
       .leftJoinAndSelect('lead.category', 'category')
       .where('lead.clientId = :clientId', { clientId });
 
     if (clientName && clientName.trim()) {
-      query.orWhere('(lead.clientId IS NULL AND LOWER(TRIM(lead.clientName)) = LOWER(TRIM(:clientName)))', { clientName: clientName.trim() });
+      if (companyId) {
+        query.orWhere(
+          '(lead.clientId IS NULL AND lead.companyId = :companyId AND LOWER(TRIM(lead.clientName)) = LOWER(TRIM(:clientName)))',
+          { companyId, clientName: clientName.trim() }
+        );
+      } else {
+        query.orWhere('(lead.clientId IS NULL AND LOWER(TRIM(lead.clientName)) = LOWER(TRIM(:clientName)))', { clientName: clientName.trim() });
+      }
     }
 
     return await query.orderBy('lead.createdAt', 'DESC').getMany();
   }
 
   // Relations: Projects for a client
-  async findProjectsByClientId(clientId: string, clientName?: string): Promise<ProjectModel[]> {
+  async findProjectsByClientId(clientId: string, clientName?: string, companyId?: string): Promise<ProjectModel[]> {
     const repo = await this.getProjectRepo();
     const query = repo.createQueryBuilder('project')
       .where('project.clientId = :clientId', { clientId });
 
     if (clientName && clientName.trim()) {
-      query.orWhere('(project.clientId IS NULL AND LOWER(TRIM(project.clientName)) = LOWER(TRIM(:clientName)))', { clientName: clientName.trim() });
+      if (companyId) {
+        query.orWhere(
+          '(project.clientId IS NULL AND project.companyId = :companyId AND LOWER(TRIM(project.clientName)) = LOWER(TRIM(:clientName)))',
+          { companyId, clientName: clientName.trim() }
+        );
+      } else {
+        query.orWhere('(project.clientId IS NULL AND LOWER(TRIM(project.clientName)) = LOWER(TRIM(:clientName)))', { clientName: clientName.trim() });
+      }
     }
 
     return await query.orderBy('project.createdAt', 'DESC').getMany();
