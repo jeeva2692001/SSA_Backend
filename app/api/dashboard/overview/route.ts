@@ -7,12 +7,22 @@ import { ClientModel } from '../../../../src/modules/client/models/client.model'
 import { LeadModel } from '../../../../src/modules/lead/models/lead.model';
 import { DrawingModel } from '../../../../src/modules/project/models/drawing.model';
 import { InvoiceService } from '../../../../src/modules/billing/services/invoice.service';
+import { RbacService } from '../../../../src/modules/rbac/services/rbac.service';
+import { authorizeRbacAction } from '../../../../src/modules/rbac/utils/accessGuard';
 
 const invoiceService = new InvoiceService();
+const rbacService = new RbacService();
+const DASHBOARD_ALLOWED_ROLES = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'Project Manager', 'Management', 'HR', 'Accountant'];
 
 export async function GET(req: NextRequest) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Read', {
+        blockClient: true,
+        allowedRoles: DASHBOARD_ALLOWED_ROLES,
+      });
+      if (denied) return denied;
+
       const ds = await getDataSource();
       const employeeRepo = ds.getRepository(EmployeeModel);
       const projectRepo = ds.getRepository(ProjectModel);
@@ -25,6 +35,9 @@ export async function GET(req: NextRequest) {
 
       // 1. Employees Count
       const employeeWhere: any = {};
+      if (companyId) {
+        employeeWhere.companyId = companyId;
+      }
       if (branchId) {
         employeeWhere.branchId = branchId;
       }

@@ -39,6 +39,9 @@ export class DrawingModel {
   @Column({ type: 'varchar', default: 'Draft' })
   status!: string; // Draft, Submitted, Under Review, Revision Required, Approved, Finalised, Issued for Construction, Superseded, Rejected, On Hold, Cancelled, Coordination Required
 
+  @Column({ type: 'varchar', nullable: true })
+  subFolder?: string;
+
   @Column({ type: 'varchar', default: 'R00' })
   currentRevision!: string; // R00, R01, R02
 

@@ -2,6 +2,13 @@ import nodemailer, { Transporter } from 'nodemailer';
 import path from 'path';
 import fs from 'fs';
 
+export interface EmailDeliveryResult {
+  success: boolean;
+  simulated?: boolean;
+  messageId?: string;
+  error?: string;
+}
+
 export class EmailService {
   private transporter: Transporter | null = null;
   private isConfigured: boolean = false;
@@ -11,25 +18,42 @@ export class EmailService {
   }
 
   private initTransporter() {
-    const host = process.env.SMTP_HOST;
+    const service = (process.env.SMTP_SERVICE || '').trim();
+    const host = (process.env.SMTP_HOST || '').trim();
     const port = parseInt(process.env.SMTP_PORT || '587', 10);
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
+    const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = (process.env.SMTP_PASS || '').trim();
 
-    if (host && user && pass) {
-      this.transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: {
-          user,
-          pass,
-        },
-      });
+    if ((host || service) && user && pass) {
+      const transportConfig: any = service
+        ? {
+            service,
+            auth: { user, pass },
+          }
+        : {
+            host,
+            port,
+            secure,
+            auth: { user, pass },
+          };
+
+      this.transporter = nodemailer.createTransport(transportConfig);
       this.isConfigured = true;
     } else {
+      this.transporter = null;
       this.isConfigured = false;
     }
+  }
+
+  private getFromAddress(senderLabel: string): string {
+    const configuredFrom = (process.env.SMTP_FROM || '').trim();
+    if (configuredFrom) return configuredFrom;
+    const smtpUser = (process.env.SMTP_USER || '').trim();
+    if (smtpUser) {
+      return `"${senderLabel}" <${smtpUser}>`;
+    }
+    return `"${senderLabel}" <no-reply@ssa-erp.com>`;
   }
 
   private getLogoAttachment(): { filename: string; path: string; cid: string } | null {
@@ -51,7 +75,7 @@ export class EmailService {
     otp: string,
     userName: string = 'Company Admin',
     companyName?: string
-  ): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  ): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     console.log(`\n==================================================`);
@@ -63,7 +87,7 @@ export class EmailService {
       console.log(`⚠️ SMTP Mode : Simulated / Dev Mode (No SMTP configured in .env)`);
       console.log(`💡 Tip       : Enter code "${otp}" or bypass code "111111" to verify.`);
     } else {
-      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -72,7 +96,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Security" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Security');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -134,10 +158,10 @@ export class EmailService {
         `,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send initial login OTP email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
 
@@ -145,7 +169,7 @@ export class EmailService {
     toEmail: string,
     otp: string,
     userName: string = 'User'
-  ): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  ): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     console.log(`\n==================================================`);
@@ -157,7 +181,7 @@ export class EmailService {
       console.log(`⚠️ SMTP Mode : Simulated / Dev Mode (No SMTP configured in .env)`);
       console.log(`💡 Tip       : Enter code "${otp}" or bypass code "111111" to verify.`);
     } else {
-      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -166,7 +190,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Security" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Security');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -221,10 +245,10 @@ export class EmailService {
         `,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send OTP email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
 
@@ -237,7 +261,7 @@ export class EmailService {
     projectCode: string;
     companyName?: string;
     portalUrl?: string;
-  }): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  }): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     const portalUrl = params.portalUrl || process.env.APP_URL || 'http://localhost:5173/login';
@@ -254,7 +278,7 @@ export class EmailService {
     if (!this.isConfigured) {
       console.log(`⚠️ SMTP Mode   : Simulated / Dev Mode (No SMTP configured in .env)`);
     } else {
-      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -263,7 +287,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Client Access" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Client Access');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -370,10 +394,10 @@ export class EmailService {
         `,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send client welcome credentials email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
 
@@ -387,7 +411,7 @@ export class EmailService {
     department?: string;
     companyName?: string;
     portalUrl?: string;
-  }): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  }): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     const portalUrl = params.portalUrl || process.env.APP_URL || 'http://localhost:5173/login';
@@ -405,7 +429,7 @@ export class EmailService {
     if (!this.isConfigured) {
       console.log(`⚠️ SMTP Mode   : Simulated / Dev Mode (No SMTP configured in .env)`);
     } else {
-      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -414,7 +438,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Human Resources" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Human Resources');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -516,10 +540,10 @@ export class EmailService {
         `,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send employee welcome credentials email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
   private buildBrandedEmailHtml(opts: {
@@ -559,7 +583,7 @@ export class EmailService {
     contactPerson: string;
     password: string;
     portalUrl?: string;
-  }): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  }): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     const portalUrl = params.portalUrl || process.env.APP_URL || 'http://localhost:5173/login';
@@ -574,7 +598,7 @@ export class EmailService {
     if (!this.isConfigured) {
       console.log(`⚠️ SMTP Mode   : Simulated / Dev Mode (No SMTP configured in .env)`);
     } else {
-      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode   : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -583,7 +607,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Administration" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Administration');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -642,10 +666,10 @@ export class EmailService {
         html,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send company welcome credentials email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
 
@@ -653,7 +677,7 @@ export class EmailService {
     toEmail: string,
     otp: string,
     userName: string = 'User'
-  ): Promise<{ success: boolean; simulated?: boolean; messageId?: string }> {
+  ): Promise<EmailDeliveryResult> {
     this.initTransporter();
 
     console.log(`\n==================================================`);
@@ -665,7 +689,7 @@ export class EmailService {
       console.log(`⚠️ SMTP Mode : Simulated / Dev Mode (No SMTP configured in .env)`);
       console.log(`💡 Tip       : Enter code "${otp}" or bypass code "111111" to verify.`);
     } else {
-      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST}`);
+      console.log(`🚀 SMTP Mode : Live Delivery via ${process.env.SMTP_HOST || process.env.SMTP_SERVICE}`);
     }
     console.log(`==================================================\n`);
 
@@ -674,7 +698,7 @@ export class EmailService {
     }
 
     try {
-      const fromAddress = process.env.SMTP_FROM || `"SSA ERP Security" <no-reply@ssa-erp.com>`;
+      const fromAddress = this.getFromAddress('SSA ERP Security');
       const logoAtt = this.getLogoAttachment();
       const attachments = logoAtt ? [logoAtt] : [];
 
@@ -705,10 +729,10 @@ export class EmailService {
         html,
       });
 
-      return { success: true, messageId: info.messageId };
+      return { success: true, simulated: false, messageId: info.messageId };
     } catch (error: any) {
       console.error('Failed to send profile verification OTP email via SMTP:', error.message);
-      return { success: true, simulated: true };
+      return { success: false, simulated: false, error: error.message };
     }
   }
 }

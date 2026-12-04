@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { BranchService } from '../services/branch.service';
+import { RbacService } from '../../rbac/services/rbac.service';
+import { authorizeRbacAction } from '../../rbac/utils/accessGuard';
 
 export class BranchController {
   private branchService: BranchService;
+  private rbacService: RbacService;
 
   constructor() {
     this.branchService = new BranchService();
+    this.rbacService = new RbacService();
   }
 
   async getAll(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const queryCompanyId = searchParams.get('companyId');
 
@@ -40,6 +49,12 @@ export class BranchController {
 
   async register(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can register branches.'
+      });
+      if (denied) return denied;
+
       const body = await req.json();
       const targetCompanyId = (user?.role === 'Super Admin' && body.companyId)
         ? body.companyId
@@ -62,6 +77,12 @@ export class BranchController {
 
   async update(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can update branches.'
+      });
+      if (denied) return denied;
+
       const body = await req.json();
       const { branchId, ...updateData } = body;
 
@@ -86,6 +107,12 @@ export class BranchController {
 
   async delete(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Delete', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can delete branches.'
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const branchId = searchParams.get('branchId');
 
@@ -126,6 +153,12 @@ export class BranchController {
 
   async checkPassword(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can verify branch credentials.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });

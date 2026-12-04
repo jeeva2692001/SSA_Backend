@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { EmployeeService } from '../services/employee.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { authorizeRbacAction } from '../../rbac/utils/accessGuard';
+
+const HR_ADMIN_ROLES = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'HR', 'Manager', 'Project Manager'];
 
 export class EmployeeController {
   private employeeService: EmployeeService;
@@ -257,6 +260,12 @@ export class EmployeeController {
 
   async manualAttendance(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        allowedRoles: HR_ADMIN_ROLES,
+        message: 'Forbidden: Only Admin, HR, or Management can record manual attendance.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId || user.id;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });
@@ -334,6 +343,12 @@ export class EmployeeController {
 
   async updateLeaveStatus(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Approve', {
+        allowedRoles: HR_ADMIN_ROLES,
+        message: 'Forbidden: Only Admin, HR, or Management can approve or reject leave requests.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId || user.id;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });
@@ -389,6 +404,12 @@ export class EmployeeController {
 
   async createPerformanceReview(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        allowedRoles: HR_ADMIN_ROLES,
+        message: 'Forbidden: Only Admin, HR, or Management can create performance reviews.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId || user.id;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });
@@ -408,6 +429,12 @@ export class EmployeeController {
 
   async updatePerformanceReview(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        allowedRoles: HR_ADMIN_ROLES,
+        message: 'Forbidden: Only Admin, HR, or Management can update performance reviews.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId || user.id;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });
@@ -428,6 +455,12 @@ export class EmployeeController {
 
   async deletePerformanceReview(req: NextRequest, user: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Delete', {
+        allowedRoles: HR_ADMIN_ROLES,
+        message: 'Forbidden: Only Admin, HR, or Management can delete performance reviews.'
+      });
+      if (denied) return denied;
+
       const companyId = user.companyId || user.userId || user.id;
       if (!companyId) {
         return NextResponse.json({ message: 'Company Identification is missing.' }, { status: 400 });

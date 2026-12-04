@@ -84,6 +84,14 @@ export class ClientController {
       if (!canUpdate) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to modify client records.' }, { status: 403 });
       }
+      const roleClean = (user?.role || '').trim();
+      const isPrivilegedManager = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'Management'].includes(roleClean);
+      if (!isPrivilegedManager) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot modify or overwrite Admin-created client records.' },
+          { status: 403 }
+        );
+      }
 
       const body = await req.json();
       const updated = await this.clientService.updateClient(id, body, {
@@ -105,6 +113,13 @@ export class ClientController {
       const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
       if (!canDelete) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to delete client records.' }, { status: 403 });
+      }
+      const roleClean = (user?.role || '').trim();
+      if (!['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'Management'].includes(roleClean)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot delete Admin-created client records.' },
+          { status: 403 }
+        );
       }
 
       await this.clientService.deleteClient(id);

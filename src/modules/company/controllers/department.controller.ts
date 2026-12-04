@@ -1,18 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DepartmentService } from '../services/department.service';
+import { RbacService } from '../../rbac/services/rbac.service';
+import { authorizeRbacAction, isSuperAdminRole } from '../../rbac/utils/accessGuard';
 
 export class DepartmentController {
   private departmentService: DepartmentService;
+  private rbacService: RbacService;
 
   constructor() {
     this.departmentService = new DepartmentService();
+    this.rbacService = new RbacService();
   }
 
   async getAll(req: NextRequest, user?: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const queryCompanyId = searchParams.get('companyId');
-      const companyId = queryCompanyId || user?.companyId || 'COM-001';
+      const companyId = isSuperAdminRole(user?.role)
+        ? (queryCompanyId || user?.companyId || 'COM-001')
+        : (user?.companyId || (user?.role === 'Company' ? user?.userId : undefined) || 'COM-001');
       const departments = await this.departmentService.getAllDepartments(companyId);
       return NextResponse.json(departments, { status: 200 });
     } catch (error: any) {
@@ -26,8 +37,14 @@ export class DepartmentController {
 
   async create(req: NextRequest, user?: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can create departments.'
+      });
+      if (denied) return denied;
+
       const body = await req.json();
-      const companyId = user?.companyId || 'COM-001';
+      const companyId = user?.companyId || (user?.role === 'Company' ? user?.userId : undefined) || 'COM-001';
       const department = await this.departmentService.createDepartment(body, companyId);
       return NextResponse.json(department, { status: 201 });
     } catch (error: any) {
@@ -41,6 +58,12 @@ export class DepartmentController {
 
   async update(req: NextRequest, user?: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can modify departments.'
+      });
+      if (denied) return denied;
+
       const body = await req.json();
       const { searchParams } = new URL(req.url);
       const departmentId = body.departmentId || body.id || searchParams.get('departmentId') || searchParams.get('id');
@@ -65,6 +88,12 @@ export class DepartmentController {
 
   async delete(req: NextRequest, user?: any): Promise<NextResponse> {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Delete', {
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can delete departments.'
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const departmentId = searchParams.get('departmentId') || searchParams.get('id');
 
