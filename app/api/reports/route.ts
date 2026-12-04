@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authMiddleware } from '../../../src/modules/auth/middlewares/auth.middleware';
 import { ReportService } from '../../../src/modules/report/services/report.service';
+import { RbacService } from '../../../src/modules/rbac/services/rbac.service';
+import { authorizeRbacAction } from '../../../src/modules/rbac/utils/accessGuard';
 
 const reportService = new ReportService();
+const rbacService = new RbacService();
+const REPORT_ALLOWED_ROLES = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'Project Manager', 'Accountant', 'HR', 'Management'];
 
 export async function GET(req: NextRequest) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Read', {
+        blockClient: true,
+        allowedRoles: REPORT_ALLOWED_ROLES,
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const reportType = searchParams.get('type') || 'all'; // 'revenue' | 'employee' | 'lead' | 'client' | 'project' | 'all'
       const rawBranchId = searchParams.get('branchId');

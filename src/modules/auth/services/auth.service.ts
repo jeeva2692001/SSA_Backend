@@ -224,7 +224,7 @@ export class AuthService {
         { expiresIn: JWT_EXPIRY as any }
       );
 
-      const permissions = await this.rbacService.getUserPermissions(user.role);
+      const permissions = await this.rbacService.getUserPermissions(user.role, employee?.companyId);
 
       const userResponse = {
         id: `USR-${String(user.id).padStart(3, '0')}`,
@@ -904,6 +904,9 @@ export class AuthService {
       if (digitsOnly.length < 7 || digitsOnly.length > 15) {
         throw new Error('Phone number must contain between 7 and 15 digits.');
       }
+      if (/^(\d)\1+$/.test(digitsOnly)) {
+        throw new Error('Please enter a valid mobile number.');
+      }
     }
   }
 
@@ -1126,6 +1129,7 @@ export class AuthService {
     const updated = await this.userRepository.createUser(user);
 
     // Also update Employee record if exists
+    let updatedCompanyId: string | undefined = currentUser?.companyId;
     try {
       const { EmployeeModel } = await import('../../employee/models/employee.model');
       const dataSource = await getDataSource();
@@ -1141,6 +1145,7 @@ export class AuthService {
         ? await empRepo.findOne({ where: whereConditions })
         : null;
       if (employee) {
+        updatedCompanyId = employee.companyId || updatedCompanyId;
         if (name && name.trim()) employee.name = name.trim();
         if (emailChanged) employee.email = nextEmail;
         if (phoneChanged) employee.phone = nextPhone;
@@ -1150,7 +1155,7 @@ export class AuthService {
       // Ignore if employee model not available or not linked
     }
 
-    const permissions = await this.rbacService.getUserPermissions(updated.role);
+    const permissions = await this.rbacService.getUserPermissions(updated.role, updatedCompanyId);
 
     return {
       id: `USR-${String(updated.id).padStart(3, '0')}`,

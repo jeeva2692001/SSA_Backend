@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ProjectService } from '../services/project.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { isAdminRole, isManagementRole, isAdminCreatorLabel } from '../../rbac/utils/accessGuard';
 
 export class ProjectController {
   private projectService = new ProjectService();
@@ -20,6 +21,17 @@ export class ProjectController {
       return NextResponse.json({ success: false, message: rbacDenyMessage }, { status: 403 });
     }
     return null;
+  }
+
+  private isNonManagementOwner(user: any, creator?: string | null, isSystem = false): boolean {
+    if (isManagementRole(user?.role)) return true;
+    if (isSystem) return false;
+    const creatorTrimmed = (creator || '').trim();
+    if (!creatorTrimmed || isAdminCreatorLabel(creatorTrimmed)) return false;
+    const creatorLower = creatorTrimmed.toLowerCase();
+    const actorName = (user?.name || '').trim().toLowerCase();
+    const actorEmail = (user?.email || '').trim().toLowerCase();
+    return Boolean((actorName && creatorLower === actorName) || (actorEmail && creatorLower === actorEmail));
   }
 
   private getCompanyId(user: any, searchParams?: URLSearchParams): string | undefined {
@@ -116,6 +128,9 @@ export class ProjectController {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot modify or overwrite Admin-created project records.' }, { status: 403 });
       }
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Employees cannot modify or overwrite Admin-created project records.' }, { status: 403 });
+      }
       const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
       if (!canUpdate) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to modify or overwrite this project record.' }, { status: 403 });
@@ -152,6 +167,9 @@ export class ProjectController {
     try {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot delete project records.' }, { status: 403 });
+      }
+      if (!isAdminRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Only Administrators can delete Admin-created project records.' }, { status: 403 });
       }
       const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
       if (!canDelete) {
@@ -223,6 +241,9 @@ export class ProjectController {
     try {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot delete project folders.' }, { status: 403 });
+      }
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Employees cannot delete Admin-configured project disciplines.' }, { status: 403 });
       }
       const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
       if (!canDelete) {
@@ -469,6 +490,16 @@ export class ProjectController {
       if (!/^[a-zA-Z0-9\s_.\-&()'/]+$/.test(trimmedName)) {
         return NextResponse.json({ success: false, message: 'Folder name contains invalid characters.' }, { status: 400 });
       }
+      const existingFolder = await this.projectService.getFolderById(folderId);
+      if (!existingFolder) {
+        return NextResponse.json({ success: false, message: 'Folder not found.' }, { status: 404 });
+      }
+      if (!this.isNonManagementOwner(user, existingFolder.createdBy, existingFolder.isSystemFolder)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot rename or overwrite Admin-created or system project folders.' },
+          { status: 403 }
+        );
+      }
       const updated = await this.projectService.renameFolder(folderId, trimmedName);
       return NextResponse.json({ success: true, data: updated });
     } catch (err: any) {
@@ -486,6 +517,16 @@ export class ProjectController {
         'Access Denied: You do not have permission to delete project folders.'
       );
       if (denied) return denied;
+      const existingFolder = await this.projectService.getFolderById(folderId);
+      if (!existingFolder) {
+        return NextResponse.json({ success: false, message: 'Folder not found.' }, { status: 404 });
+      }
+      if (!this.isNonManagementOwner(user, existingFolder.createdBy, existingFolder.isSystemFolder)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot delete Admin-created or system project folders.' },
+          { status: 403 }
+        );
+      }
       const ok = await this.projectService.deleteFolder(folderId);
       if (!ok) {
         return NextResponse.json({ success: false, message: 'Folder not found.' }, { status: 404 });
@@ -587,6 +628,16 @@ export class ProjectController {
       if (!canUpdate) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to modify project files.' }, { status: 403 });
       }
+      const existingFile = await this.projectService.getProjectFileById(fileId);
+      if (!existingFile) {
+        return NextResponse.json({ success: false, message: 'File not found.' }, { status: 404 });
+      }
+      if (!this.isNonManagementOwner(user, existingFile.uploadedBy)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot edit or overwrite Admin-created project files.' },
+          { status: 403 }
+        );
+      }
       const body = await req.json();
       if (!body.fileName && body.tagLine === undefined && body.tags === undefined && body.tag === undefined && body.areaOfUsage === undefined && body.drawingType === undefined && body.isTemporary === undefined) {
         return NextResponse.json({ success: false, message: 'At least one field to update is required.' }, { status: 400 });
@@ -620,6 +671,16 @@ export class ProjectController {
       const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
       if (!canDelete) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to delete project files.' }, { status: 403 });
+      }
+      const existingFile = await this.projectService.getProjectFileById(fileId);
+      if (!existingFile) {
+        return NextResponse.json({ success: false, message: 'File not found.' }, { status: 404 });
+      }
+      if (!this.isNonManagementOwner(user, existingFile.uploadedBy)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Employees cannot delete Admin-created project files.' },
+          { status: 403 }
+        );
       }
       const ok = await this.projectService.deleteProjectFile(fileId);
       if (!ok) {

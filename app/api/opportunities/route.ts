@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authMiddleware } from '../../../src/modules/auth/middlewares/auth.middleware';
 import { OpportunityService } from '../../../src/modules/lead/services/opportunity.service';
+import { RbacService } from '../../../src/modules/rbac/services/rbac.service';
+import { authorizeRbacAction } from '../../../src/modules/rbac/utils/accessGuard';
 
 const opportunityService = new OpportunityService();
+const rbacService = new RbacService();
 
 export async function GET(req: NextRequest) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Read', { blockClient: true });
+      if (denied) return denied;
+
       const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Admin' || user.role === 'Company' ? 'COM-001' : user.id));
       const branchId = user.role === 'Branch' ? user.branchId : undefined;
 
@@ -31,6 +37,9 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   return await authMiddleware(req, async (user: any) => {
     try {
+      const denied = await authorizeRbacAction(rbacService, user, 'Create', { blockClient: true });
+      if (denied) return denied;
+
       const body = await req.json();
       const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : user.id);
 

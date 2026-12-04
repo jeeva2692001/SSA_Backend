@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { DocumentService } from '../services/document.service';
 import { ProjectService } from '../../project/services/project.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { isManagementRole } from '../../rbac/utils/accessGuard';
 
 export class DocumentController {
   private documentService = new DocumentService();
@@ -21,6 +22,15 @@ export class DocumentController {
         { status: 403 }
       );
     }
+    if ((permission === 'Update' || permission === 'Delete') && !isManagementRole(user?.role)) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Access Denied: Employees cannot modify or overwrite Admin-level document control records.',
+        },
+        { status: 403 }
+      );
+    }
     const allowed = await this.rbacService.checkUserPermission(user, permission);
     if (!allowed) {
       return NextResponse.json(
@@ -34,12 +44,15 @@ export class DocumentController {
     return null;
   }
 
-  private async filterRecordsForClient<T extends { project?: string | null }>(
+  private async filterRecordsForUser<T extends { project?: string | null }>(
     records: T[],
     user: any,
     companyId?: string
   ): Promise<T[]> {
-    if ((user?.role || '').trim() !== 'Client') return records;
+    const roleClean = (user?.role || '').trim();
+    if (['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch', 'Management'].includes(roleClean)) {
+      return records;
+    }
 
     const allowedProjects = await this.projectService.getAllProjects(companyId, user);
     if (allowedProjects.length === 0) return [];
@@ -104,7 +117,7 @@ export class DocumentController {
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
       const rawBriefs = await this.documentService.getAllBriefs(companyId, project);
-      const briefs = await this.filterRecordsForClient(rawBriefs, user, companyId);
+      const briefs = await this.filterRecordsForUser(rawBriefs, user, companyId);
       return NextResponse.json({ success: true, data: briefs });
     } catch (err: any) {
       console.error('[DocumentController] getBriefs error:', err);
@@ -207,7 +220,7 @@ export class DocumentController {
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
       const rawMoms = await this.documentService.getAllMoms(companyId, project);
-      const moms = await this.filterRecordsForClient(rawMoms, user, companyId);
+      const moms = await this.filterRecordsForUser(rawMoms, user, companyId);
       return NextResponse.json({ success: true, data: moms });
     } catch (err: any) {
       console.error('[DocumentController] getMoms error:', err);
@@ -310,7 +323,7 @@ export class DocumentController {
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
       const rawReports = await this.documentService.getAllSiteReports(companyId, project);
-      const reports = await this.filterRecordsForClient(rawReports, user, companyId);
+      const reports = await this.filterRecordsForUser(rawReports, user, companyId);
       return NextResponse.json({ success: true, data: reports });
     } catch (err: any) {
       console.error('[DocumentController] getSiteReports error:', err);
@@ -490,7 +503,7 @@ export class DocumentController {
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
       const rawSubmittals = await this.documentService.getAllMaterialApprovals(companyId, project);
-      const submittals = await this.filterRecordsForClient(rawSubmittals, user, companyId);
+      const submittals = await this.filterRecordsForUser(rawSubmittals, user, companyId);
       return NextResponse.json({ success: true, data: submittals });
     } catch (err: any) {
       console.error('[DocumentController] getMaterialApprovals error:', err);
@@ -519,6 +532,12 @@ export class DocumentController {
 
   async reviewMaterialApproval(req: NextRequest, id: string, user: any) {
     try {
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Only authorized Admin/Project Management roles can approve or reject material submissions.' },
+          { status: 403 }
+        );
+      }
       const denied = await this.ensurePermission(user, 'Approve');
       if (denied) return denied;
       const parsed = await this.parseJsonBody(req);
@@ -641,7 +660,7 @@ export class DocumentController {
       const companyId = this.getCompanyId(user, searchParams);
       const project = searchParams.get('project') || undefined;
       const rawAudits = await this.documentService.getAllQaqcAudits(companyId, project);
-      const audits = await this.filterRecordsForClient(rawAudits, user, companyId);
+      const audits = await this.filterRecordsForUser(rawAudits, user, companyId);
       return NextResponse.json({ success: true, data: audits });
     } catch (err: any) {
       console.error('[DocumentController] getQaqcAudits error:', err);

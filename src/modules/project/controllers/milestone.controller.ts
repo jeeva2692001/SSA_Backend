@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { MilestoneService } from '../services/milestone.service';
 import { ProjectService } from '../services/project.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { isManagementRole } from '../../rbac/utils/accessGuard';
 
 export class MilestoneController {
   private milestoneService = new MilestoneService();
@@ -68,6 +69,9 @@ export class MilestoneController {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot create milestones.' }, { status: 403 });
       }
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Only Administrators or Project Managers can create milestones.' }, { status: 403 });
+      }
       const canCreate = await this.rbacService.checkUserPermission(user, 'Create');
       if (!canCreate) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to create milestones.' }, { status: 403 });
@@ -94,6 +98,9 @@ export class MilestoneController {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot modify or overwrite Admin-created milestones.' }, { status: 403 });
       }
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Employees cannot modify or overwrite Admin-created milestones.' }, { status: 403 });
+      }
       const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
       if (!canUpdate) {
         return NextResponse.json({ success: false, message: 'Access Denied: You do not have permission to modify milestones.' }, { status: 403 });
@@ -112,6 +119,9 @@ export class MilestoneController {
     try {
       if (user?.role === 'Client') {
         return NextResponse.json({ success: false, message: 'Access Denied: Clients cannot delete milestones.' }, { status: 403 });
+      }
+      if (!isManagementRole(user?.role)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Employees cannot delete Admin-created milestones.' }, { status: 403 });
       }
       const canDelete = await this.rbacService.checkUserPermission(user, 'Delete');
       if (!canDelete) {

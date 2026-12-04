@@ -1269,6 +1269,7 @@ export class ProjectService {
         // 1. Active Drawing Deliverable in WIP (awaiting revised file upload)
         result.push({
           ...d,
+          subFolder: d.subFolder || '',
           tag: d.tag || d.tags || d.tagLine || '',
           tagLine: d.tagLine || d.tag || d.tags || '',
           tags: d.tags || d.tag || d.tagLine || '',
@@ -1321,6 +1322,7 @@ export class ProjectService {
 
       result.push({
         ...d,
+        subFolder: d.subFolder || '',
         tag: d.tag || d.tags || d.tagLine || '',
         tagLine: d.tagLine || d.tag || d.tags || '',
         tags: d.tags || d.tag || d.tagLine || '',
@@ -1380,6 +1382,7 @@ export class ProjectService {
         drawingTypeId: drawingTypeIdVal,
         drawingTypeCode: drawingTypeCodeVal,
         areaOfUsage: areaOfUsageVal,
+        subFolder: input.subFolder || undefined,
         drawingCode,
         drawingTitle: input.drawingTitle || input.title || 'Drawing Deliverable',
         level,
@@ -1404,6 +1407,7 @@ export class ProjectService {
         drawingTitle: input.drawingTitle || drawing.drawingTitle,
         status: input.status || drawing.status,
         currentRevision: input.revisionNumber || drawing.currentRevision,
+        subFolder: input.subFolder !== undefined ? input.subFolder : drawing.subFolder,
         tagLine: tagVal || drawing.tagLine,
         tags: tagVal || drawing.tags,
         tag: tagVal || drawing.tag,
@@ -2254,6 +2258,17 @@ export class ProjectService {
       isTemporary: input.isTemporary ?? false,
       uploadedBy: input.uploadedBy || 'User',
     });
+  }
+
+  /**
+   * Look up a single folder or project file by ID
+   */
+  async getFolderById(folderId: string): Promise<FolderModel | null> {
+    return await this.projectRepo.findFolderById(folderId);
+  }
+
+  async getProjectFileById(fileId: string): Promise<ProjectFileModel | null> {
+    return await this.projectRepo.findProjectFileById(fileId);
   }
 
   /**

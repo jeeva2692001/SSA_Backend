@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { VendorService } from '../services/vendor.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { authorizeRbacAction, isAdminRole, isAdminCreatorLabel } from '../../rbac/utils/accessGuard';
 
 export class VendorController {
   private vendorService: VendorService;
@@ -13,6 +14,11 @@ export class VendorController {
 
   async getAllVendors(req: NextRequest, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
       const { searchParams } = new URL(req.url);
       const search = searchParams.get('search') || undefined;
       const category = searchParams.get('category') || undefined;
@@ -35,6 +41,11 @@ export class VendorController {
 
   async getVendorById(_req: NextRequest, id: string, user?: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Read', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
       const companyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
       const vendor = await this.vendorService.getVendorById(id, companyId);
       if (!vendor) {
@@ -48,6 +59,11 @@ export class VendorController {
 
   async createVendor(req: NextRequest, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Create', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
       const body = await req.json();
       const vendor = await this.vendorService.createVendor(body, {
         companyId: user?.companyId || user?.userId || 'COM-001',
@@ -70,6 +86,29 @@ export class VendorController {
 
   async updateVendor(req: NextRequest, id: string, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Update', {
+        blockClient: true,
+      });
+      if (denied) return denied;
+
+      const scopeCompanyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
+      const existing = await this.vendorService.getVendorById(id, scopeCompanyId);
+      if (!existing) {
+        return NextResponse.json({ success: false, message: 'Vendor not found.' }, { status: 404 });
+      }
+
+      if (
+        !isAdminRole(user?.role) &&
+        (existing.approvalStatus === 'Approved' ||
+          isAdminCreatorLabel((existing as any).submittedBy) ||
+          isAdminCreatorLabel((existing as any).approvedBy))
+      ) {
+        return NextResponse.json(
+          { success: false, message: 'Forbidden: Employees cannot edit or overwrite Admin-approved or Admin-created vendor records.' },
+          { status: 403 }
+        );
+      }
+
       const body = await req.json();
       const vendor = await this.vendorService.updateVendor(id, body, {
         companyId: user?.companyId,
@@ -126,6 +165,13 @@ export class VendorController {
 
   async deleteVendor(_req: NextRequest, id: string, user: any) {
     try {
+      const denied = await authorizeRbacAction(this.rbacService, user, 'Delete', {
+        blockClient: true,
+        adminOnly: true,
+        message: 'Forbidden: Only Administrators can delete vendor records.'
+      });
+      if (denied) return denied;
+
       const companyId = user?.role === 'Super Admin' ? undefined : (user?.companyId || user?.userId);
       const success = await this.vendorService.deleteVendor(id, companyId);
       if (!success) {
