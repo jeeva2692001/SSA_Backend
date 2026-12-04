@@ -63,7 +63,9 @@ export async function GET(req: NextRequest) {
         ? targetUrl.slice(uploadsIndex + 9).split('?')[0] 
         : targetUrl.replace(/^\/?uploads\//, '').split('?')[0];
 
+      const configuredUploadsRoot = (process.env.LOCAL_UPLOAD_DIR || '').trim();
       const possibleLocalPaths = [
+        ...(configuredUploadsRoot ? [path.join(path.resolve(configuredUploadsRoot), cleanPath)] : []),
         path.join(process.cwd(), 'public', 'uploads', cleanPath),
         path.join(process.cwd(), 'uploads', cleanPath),
         path.join(process.cwd(), 'SSA_Backend', 'public', 'uploads', cleanPath),
@@ -85,9 +87,11 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      // Check if file exists recursively in public/uploads by basename
+      // Check if file exists recursively in local uploads directory by basename
       const baseName = path.basename(cleanPath);
-      const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+      const uploadsDir = configuredUploadsRoot
+        ? path.resolve(configuredUploadsRoot)
+        : path.join(process.cwd(), 'public', 'uploads');
       const foundPath = findFileRecursive(uploadsDir, baseName);
       if (foundPath && fs.existsSync(foundPath)) {
         const fileBuffer = fs.readFileSync(foundPath);

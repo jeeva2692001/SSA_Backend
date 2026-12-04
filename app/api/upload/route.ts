@@ -8,19 +8,32 @@ import { getMimeTypeForFile, writeCachedFile } from '../../../src/shared/utils/f
 
 const rbacService = new RbacService();
 
+// Helper to determine if Cloudinary is explicitly enabled
+function shouldUseCloudinary(): boolean {
+  if ((process.env.STORAGE_DRIVER || '').toLowerCase() === 'local') {
+    return false;
+  }
+  return Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+  );
+}
+
 // Helper to get configured Cloudinary instance
 function getCloudinary() {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || 'sbsymyo4';
-  const apiKey = process.env.CLOUDINARY_API_KEY || '421495547388578';
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || 'UMYh-b3HhK521tbFiwtDz1diR8k';
-
   cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
     secure: true,
   });
   return cloudinary;
+}
+
+function getLocalUploadsRoot(): string {
+  const configured = (process.env.LOCAL_UPLOAD_DIR || '').trim();
+  return configured ? path.resolve(configured) : path.join(process.cwd(), 'public', 'uploads');
 }
 
 export async function POST(req: NextRequest) {
@@ -85,44 +98,53 @@ export async function POST(req: NextRequest) {
 
       let fileUrl = '';
       let publicId = '';
+      const safeFolder = targetFolder.replace(/\.\./g, '').replace(/^\/+|\/+$/g, '') || 'project_drawings';
 
-      try {
-        const cloudinaryInstance = getCloudinary();
-        // Upload to Cloudinary using stream into designated folder
-        const result = await new Promise<any>((resolve, reject) => {
-          cloudinaryInstance.uploader.upload_stream(
-            {
-              resource_type: resourceType,
-              folder: targetFolder,
-              use_filename: true,
-              unique_filename: true,
-            },
-            (error, result) => {
-              if (error) {
-                console.error('[UploadRoute] Cloudinary upload error:', error);
-                reject(error);
-              } else {
-                resolve(result);
-              }
-            }
-          ).end(buffer);
-        });
-
-        fileUrl = result.secure_url || result.url;
-        publicId = result.public_id;
-        // Cache locally so View/Download via /api/proxy-pdf serves instantly without waiting on Cloudinary API
-        writeCachedFile(fileUrl, buffer, file.type || getMimeTypeForFile(file.name, buffer));
-      } catch (cloudErr) {
-        console.warn('[UploadRoute] Cloudinary failed, saving to local public/uploads directory:', cloudErr);
-        const uploadsDir = path.join(process.cwd(), 'public', 'uploads', targetFolder);
+      const saveToLocalDisk = () => {
+        const uploadsDir = path.join(getLocalUploadsRoot(), safeFolder);
         if (!fs.existsSync(uploadsDir)) {
           fs.mkdirSync(uploadsDir, { recursive: true });
         }
         const safeName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
         const filePath = path.join(uploadsDir, safeName);
         fs.writeFileSync(filePath, buffer);
-        fileUrl = `/uploads/${targetFolder}/${safeName}`;
+        fileUrl = `/uploads/${safeFolder}/${safeName}`;
         publicId = safeName;
+      };
+
+      if (shouldUseCloudinary()) {
+        try {
+          const cloudinaryInstance = getCloudinary();
+          // Upload to Cloudinary using stream into designated folder
+          const result = await new Promise<any>((resolve, reject) => {
+            cloudinaryInstance.uploader.upload_stream(
+              {
+                resource_type: resourceType,
+                folder: safeFolder,
+                use_filename: true,
+                unique_filename: true,
+              },
+              (error, result) => {
+                if (error) {
+                  console.error('[UploadRoute] Cloudinary upload error:', error);
+                  reject(error);
+                } else {
+                  resolve(result);
+                }
+              }
+            ).end(buffer);
+          });
+
+          fileUrl = result.secure_url || result.url;
+          publicId = result.public_id;
+          // Cache locally so View/Download via /api/proxy-pdf serves instantly without waiting on Cloudinary API
+          writeCachedFile(fileUrl, buffer, file.type || getMimeTypeForFile(file.name, buffer));
+        } catch (cloudErr) {
+          console.warn('[UploadRoute] Cloudinary failed, saving to local hard disk:', cloudErr);
+          saveToLocalDisk();
+        }
+      } else {
+        saveToLocalDisk();
       }
 
       return NextResponse.json({
