@@ -46,7 +46,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
       const body = await req.json();
       const userContext = user ? {
-        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' || user.role === 'Admin' ? 'COM-001' : user.id)),
+        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' ? user.userId : undefined)),
         branchId: user.branchId || null,
         role: user.role
       } : undefined;
@@ -61,6 +61,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         try {
           client = await clientRepo.findById(opp.clientId);
         } catch { }
+      }
+      if (!client && String(opp.stage || '').trim().toLowerCase() === 'won') {
+        client = await opportunityService.ensureClientForLeadOrOpp(null, opp, userContext, true);
       }
 
       return NextResponse.json({ success: true, data: opp, client }, { status: 200 });
@@ -95,7 +98,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       }
 
       const userContext = user ? {
-        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' || user.role === 'Admin' ? 'COM-001' : user.id)),
+        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' ? user.userId : undefined)),
         branchId: user.branchId || null,
         role: user.role
       } : undefined;
@@ -110,6 +113,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         try {
           client = await clientRepo.findById(opp.clientId);
         } catch { }
+      }
+      if (!client && String(opp.stage || '').trim().toLowerCase() === 'won') {
+        client = await opportunityService.ensureClientForLeadOrOpp(null, opp, userContext, true);
       }
 
       return NextResponse.json({ success: true, data: opp, client }, { status: 200 });
