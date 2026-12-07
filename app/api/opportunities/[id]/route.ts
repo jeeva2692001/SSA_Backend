@@ -59,9 +59,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       }
 
       const body = await req.json();
-      const isSuper = user?.role === 'Super Admin' || user?.role === 'Super Administrator';
       const userContext = user ? {
-        companyId: user.companyId || (isSuper ? undefined : user.id),
+        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' ? user.userId : undefined)),
         branchId: user.branchId || null,
         role: user.role
       } : undefined;
@@ -76,6 +75,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         try {
           client = await clientRepo.findById(opp.clientId);
         } catch { }
+      }
+      if (!client && String(opp.stage || '').trim().toLowerCase() === 'won') {
+        client = await opportunityService.ensureClientForLeadOrOpp(null, opp, userContext, true);
       }
 
       return NextResponse.json({ success: true, data: opp, client }, { status: 200 });
@@ -112,9 +114,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         return NextResponse.json({ success: false, message: 'Stage is required to progress opportunity' }, { status: 400 });
       }
 
-      const isSuper = user?.role === 'Super Admin' || user?.role === 'Super Administrator';
       const userContext = user ? {
-        companyId: user.companyId || (isSuper ? undefined : user.id),
+        companyId: user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Company' ? user.userId : undefined)),
         branchId: user.branchId || null,
         role: user.role
       } : undefined;
@@ -129,6 +130,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         try {
           client = await clientRepo.findById(opp.clientId);
         } catch { }
+      }
+      if (!client && String(opp.stage || '').trim().toLowerCase() === 'won') {
+        client = await opportunityService.ensureClientForLeadOrOpp(null, opp, userContext, true);
       }
 
       return NextResponse.json({ success: true, data: opp, client }, { status: 200 });
