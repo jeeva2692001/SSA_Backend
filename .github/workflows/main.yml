@@ -1,43 +1,130 @@
-name: Deploy Backend to EC2
+name: Deploy Backend to Company Server (Sundram Live)
 
 on:
   push:
     branches:
       - render_live
+  workflow_dispatch:
+
+concurrency:
+  group: company-server-production-deploy
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  verify:
+    name: Safety Gate (Typecheck & Build)
     runs-on: ubuntu-latest
+    if: github.repository == 'SundarSundramArchitects/SSA_Backend'
 
     steps:
-      - name: Deploy to EC2
-        uses: appleboy/ssh-action@v1
+      - name: Checkout Sundram repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: 22
-          command_timeout: 15m
-          script: |
-            set -e
+          node-version: '22'
+          cache: 'npm'
 
-            cd /home/ec2-user/SSA_Backend
+      - name: Install dependencies
+        run: npm ci
 
-            echo "Getting latest code..."
-            git fetch origin render_live
-            git reset --hard origin/render_live
+      - name: TypeScript type check
+        run: npx tsc --noEmit
 
-            echo "Installing dependencies..."
-            npm ci
+      - name: Verify Next.js production build
+        run: npm run build
 
-            echo "Initializing database..."
-            npm run db:init
+  deploy:
+    name: Deploy on Office Ubuntu Server (172.16.16.101)
+    needs: verify
+    runs-on: self-hosted
+    if: github.repository == 'SundarSundramArchitects/SSA_Backend' && github.ref == 'refs/heads/render_live'
 
-            echo "Building application..."
-            npm run build
+    steps:
+      - name: Deploy & Verify on Company Server
+        shell: bash
+        run: |
+          set -euo pipefail
 
-            echo "Restarting backend..."
+          APP_DIR="${{ vars.APP_DIR }}"
+          if [ -z "$APP_DIR" ]; then
+            APP_DIR="$HOME/SSA_Backend"
+          fi
+
+          SUNDRAM_REPO="https://github.com/SundarSundramArchitects/SSA_Backend.git"
+          BACKUP_NEXT="/tmp/ssa-backend-next-bak"
+
+          if [ ! -d "$APP_DIR/.git" ]; then
+            echo "ERROR: $APP_DIR is not a git repository. Clone $SUNDRAM_REPO into $APP_DIR first."
+            exit 1
+          fi
+
+          cd "$APP_DIR"
+
+          PREV_COMMIT=$(git rev-parse HEAD)
+          echo "Current live commit: $PREV_COMMIT"
+
+          rm -rf "$BACKUP_NEXT"
+          if [ -d ".next" ]; then
+            cp -a .next "$BACKUP_NEXT"
+          fi
+
+          rollback() {
+            echo "ERROR: Deployment failed! Rolling back to $PREV_COMMIT..."
+            cd "$APP_DIR"
+            git reset --hard "$PREV_COMMIT"
+            if [ -d "$BACKUP_NEXT" ]; then
+              rm -rf .next
+              mv "$BACKUP_NEXT" .next
+            fi
+            npm ci --prefer-offline || true
+            pm2 describe ssa-backend >/dev/null 2>&1 && pm2 restart ssa-backend --update-env || true
+            echo "Rollback completed. Previous version restored."
+            exit 1
+          }
+
+          trap rollback ERR
+
+          echo "Fetching latest render_live from Sundram repository..."
+          git fetch "$SUNDRAM_REPO" render_live
+          git reset --hard FETCH_HEAD
+
+          echo "Installing dependencies..."
+          npm ci
+
+          echo "Initializing database..."
+          npm run db:init
+
+          echo "Building application..."
+          npm run build
+
+          echo "Restarting backend with PM2..."
+          if pm2 describe ssa-backend >/dev/null 2>&1; then
             pm2 restart ssa-backend --update-env
+          else
+            pm2 start npm --name ssa-backend -- run start:prod
+          fi
+          pm2 save
 
-            echo "Deployment completed successfully."
-            pm2 status
+          echo "Running live health check..."
+          HEALTH_OK=0
+          for i in $(seq 1 10); do
+            if curl -sf http://localhost:3000/api/test >/dev/null 2>&1; then
+              HEALTH_OK=1
+              break
+            fi
+            echo "Waiting for backend health check ($i/10)..."
+            sleep 2
+          done
+
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "Health check failed on http://localhost:3000/api/test"
+            false
+          fi
+
+          trap - ERR
+          rm -rf "$BACKUP_NEXT"
+
+          echo "Deployment completed and verified successfully."
+          pm2 status
