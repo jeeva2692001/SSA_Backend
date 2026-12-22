@@ -20,8 +20,6 @@ export async function GET(req: NextRequest) {
       const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : user.id);
       const branchId = user.branchId;
 
-      await invoiceService.ensureSeeded();
-
       const invoices = await invoiceService.getAllInvoices(companyId, branchId);
       const analytics = await invoiceService.getRevenueAnalytics(companyId, branchId);
 

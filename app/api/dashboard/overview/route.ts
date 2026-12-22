@@ -115,7 +115,6 @@ export async function GET(req: NextRequest) {
       }).length;
 
       // 5. Live Revenue Analytics (Billing vs Collections) from Live Invoicing Model
-      await invoiceService.ensureSeeded();
       const { revenueAnalytics, summary: revenueSummary } = await invoiceService.getRevenueAnalytics(companyId, branchId);
 
       // 6. Performance Radar Metrics (Company Admin View)
@@ -125,32 +124,32 @@ export async function GET(req: NextRequest) {
 
       const totalDrawings = allDrawings.length;
       const deliverySlaScore = totalDrawings > 0
-        ? Math.min(100, Math.max(70, Math.round(((totalDrawings - overdueTasksCount) / totalDrawings) * 100)))
-        : 94;
+        ? Math.min(100, Math.max(0, Math.round(((totalDrawings - overdueTasksCount) / totalDrawings) * 100)))
+        : 0;
 
       const qualityScore = totalDrawings > 0
-        ? Math.min(100, Math.max(68, Math.round(((totalDrawings - revisionCount) / totalDrawings) * 100)))
-        : 90;
+        ? Math.min(100, Math.max(0, Math.round(((totalDrawings - revisionCount) / totalDrawings) * 100)))
+        : 0;
 
       const resourceScore = totalEmployees > 0
-        ? Math.min(100, Math.max(72, Math.round((activeEmployees / totalEmployees) * 100)))
-        : 95;
+        ? Math.min(100, Math.max(0, Math.round((activeEmployees / totalEmployees) * 100)))
+        : 0;
 
       const conversionScore = allLeads.length > 0
-        ? Math.min(100, Math.max(60, Math.round((wonLeadsCount / allLeads.length) * 100) + 45))
-        : 88;
+        ? Math.min(100, Math.max(0, Math.round((wonLeadsCount / allLeads.length) * 100)))
+        : 0;
 
       const billingRealizationScore = revenueSummary.collectionRate > 0
         ? Math.min(100, Math.round(revenueSummary.collectionRate))
-        : 92;
+        : 0;
 
       const advancedProjects = runningProjectsList.filter(p => {
         const s = (p.status || '').toLowerCase();
         return s.includes('working') || s.includes('tender') || s.includes('construct');
       }).length;
       const bylawComplianceScore = runningProjectsCount > 0
-        ? Math.min(100, Math.max(75, Math.round((advancedProjects / runningProjectsCount) * 100) + 40))
-        : 86;
+        ? Math.min(100, Math.max(0, Math.round((advancedProjects / runningProjectsCount) * 100)))
+        : 0;
 
       const performanceRadar = [
         { subject: 'Delivery SLA', companyScore: deliverySlaScore, targetBaseline: 90, fullMark: 100 },
