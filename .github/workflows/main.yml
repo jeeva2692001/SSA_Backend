@@ -1,9 +1,9 @@
-name: Deploy Backend to Company Server (Sundram Live)
+name: Deploy Backend to Company Server (Live)
 
 on:
   push:
     branches:
-      - render_live
+      - live
   workflow_dispatch:
 
 concurrency:
@@ -14,10 +14,10 @@ jobs:
   verify:
     name: Safety Gate (Typecheck & Build)
     runs-on: ubuntu-latest
-    if: github.repository == 'SundarSundramArchitects/SSA_Backend'
+    if: github.repository == 'jeeva2692001/SSA_Backend'
 
     steps:
-      - name: Checkout Sundram repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js 22
@@ -39,7 +39,7 @@ jobs:
     name: Deploy on Office Ubuntu Server (172.16.16.101)
     needs: verify
     runs-on: self-hosted
-    if: github.repository == 'SundarSundramArchitects/SSA_Backend' && github.ref == 'refs/heads/render_live'
+    if: github.repository == 'jeeva2692001/SSA_Backend' && github.ref == 'refs/heads/live'
 
     steps:
       - name: Deploy & Verify on Company Server
@@ -52,11 +52,11 @@ jobs:
             APP_DIR="$HOME/SSA_Backend"
           fi
 
-          SUNDRAM_REPO="https://github.com/SundarSundramArchitects/SSA_Backend.git"
+          LIVE_REPO="https://github.com/jeeva2692001/SSA_Backend.git"
           BACKUP_NEXT="/tmp/ssa-backend-next-bak"
 
           if [ ! -d "$APP_DIR/.git" ]; then
-            echo "ERROR: $APP_DIR is not a git repository. Clone $SUNDRAM_REPO into $APP_DIR first."
+            echo "ERROR: $APP_DIR is not a git repository. Clone $LIVE_REPO into $APP_DIR first."
             exit 1
           fi
 
@@ -86,8 +86,8 @@ jobs:
 
           trap rollback ERR
 
-          echo "Fetching latest render_live from Sundram repository..."
-          git fetch "$SUNDRAM_REPO" render_live
+          echo "Fetching latest live branch from jeeva2692001/SSA_Backend..."
+          git fetch "$LIVE_REPO" live
           git reset --hard FETCH_HEAD
 
           echo "Installing dependencies..."
