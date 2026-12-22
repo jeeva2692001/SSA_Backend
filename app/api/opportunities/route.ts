@@ -13,10 +13,9 @@ export async function GET(req: NextRequest) {
       const denied = await authorizeRbacAction(rbacService, user, 'Read', { blockClient: true });
       if (denied) return denied;
 
-      const companyId = user.companyId || (user.role === 'Super Admin' ? undefined : (user.role === 'Admin' || user.role === 'Company' ? 'COM-001' : user.id));
+      const isSuper = user.role === 'Super Admin' || user.role === 'Super Administrator';
+      const companyId = user.companyId || (isSuper ? undefined : user.id);
       const branchId = user.role === 'Branch' ? user.branchId : undefined;
-
-      await opportunityService.ensureSeeded();
 
       const opportunities = await opportunityService.getAll(companyId, branchId);
 
