@@ -17,8 +17,6 @@ export async function GET(req: NextRequest) {
       const companyId = user.companyId || (isSuper ? undefined : user.id);
       const branchId = user.role === 'Branch' ? user.branchId : undefined;
 
-      await opportunityService.ensureSeeded();
-
       const opportunities = await opportunityService.getAll(companyId, branchId);
 
       return NextResponse.json({
