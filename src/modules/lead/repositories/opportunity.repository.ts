@@ -15,10 +15,7 @@ export class OpportunityRepository {
     }
     const qb = repo.createQueryBuilder('opp').orderBy('opp.createdAt', 'DESC');
     if (companyId) {
-      qb.andWhere('(opp.companyId = :companyId OR opp.companyId IS NULL OR opp.companyId = :defCom)', {
-        companyId,
-        defCom: 'COM-001'
-      });
+      qb.andWhere('opp.companyId = :companyId', { companyId });
     }
     if (branchId) {
       qb.andWhere('(opp.branchId = :branchId OR opp.branchId IS NULL OR opp.branchId = \'\')', { branchId });

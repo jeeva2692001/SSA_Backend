@@ -47,7 +47,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('brief');
 
     if (companyId) {
-      qb.andWhere('(brief.companyId = :companyId OR brief.companyId IS NULL)', { companyId });
+      qb.andWhere('brief.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(brief.project) = LOWER(:project)', { project });
@@ -160,7 +160,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('mom');
 
     if (companyId) {
-      qb.andWhere('(mom.companyId = :companyId OR mom.companyId IS NULL)', { companyId });
+      qb.andWhere('mom.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(mom.project) = LOWER(:project)', { project });
@@ -340,7 +340,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('sr');
 
     if (companyId) {
-      qb.andWhere('(sr.companyId = :companyId OR sr.companyId IS NULL)', { companyId });
+      qb.andWhere('sr.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(sr.project) = LOWER(:project)', { project });
@@ -522,7 +522,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('mas');
 
     if (companyId) {
-      qb.andWhere('(mas.companyId = :companyId OR mas.companyId IS NULL)', { companyId });
+      qb.andWhere('mas.companyId = :companyId', { companyId });
     }
     if (project) {
       qb.andWhere('LOWER(TRIM(mas.project)) = LOWER(TRIM(:project))', { project });
@@ -553,7 +553,7 @@ export class DocumentService {
         qb.andWhere('LOWER(TRIM(mas.proposedBrand)) = LOWER(:targetBrand)', { targetBrand });
       }
       if (companyId) {
-        qb.andWhere('(mas.companyId = :companyId OR mas.companyId IS NULL)', { companyId });
+        qb.andWhere('mas.companyId = :companyId', { companyId });
       }
 
       const existingDuplicate = await qb.getOne();
@@ -655,7 +655,7 @@ export class DocumentService {
         qb.andWhere('LOWER(TRIM(m.proposedBrand)) = LOWER(:targetBrand)', { targetBrand });
       }
       if (companyId) {
-        qb.andWhere('(m.companyId = :companyId OR m.companyId IS NULL)', { companyId });
+        qb.andWhere('m.companyId = :companyId', { companyId });
       }
 
       const duplicate = await qb.getOne();
@@ -718,7 +718,7 @@ export class DocumentService {
     const qb = repo.createQueryBuilder('chk');
 
     if (companyId) {
-      qb.andWhere('(chk.companyId = :companyId OR chk.companyId IS NULL)', { companyId });
+      qb.andWhere('chk.companyId = :companyId', { companyId });
     }
     if (category && category !== 'ALL') {
       qb.andWhere('chk.category = :category', { category });

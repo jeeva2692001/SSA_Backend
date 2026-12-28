@@ -19,6 +19,9 @@ export class ClientService {
   ): Promise<any[]> {
     const isSuper = userContext.role === 'Super Admin' || userContext.role === 'Super Administrator';
     const companyId = isSuper ? undefined : (userContext.companyId && userContext.companyId.trim() ? userContext.companyId.trim() : undefined);
+    if (!isSuper && !companyId) {
+      return [];
+    }
     const branchId = isSuper || userContext.role === 'Company' ? null : (userContext.branchId && userContext.branchId.trim() ? userContext.branchId.trim() : null);
 
     const clients = await this.clientRepo.findAll(companyId, branchId, search);
@@ -26,8 +29,8 @@ export class ClientService {
     // Populate computed statistics (leads count, projects count, contract value)
     const result = await Promise.all(
       clients.map(async (c) => {
-        const leads = await this.clientRepo.findLeadsByClientId(c.id, c.clientName || c.company);
-        const projects = await this.clientRepo.findProjectsByClientId(c.id, c.clientName || c.company);
+        const leads = await this.clientRepo.findLeadsByClientId(c.id, c.clientName || c.company, c.companyId);
+        const projects = await this.clientRepo.findProjectsByClientId(c.id, c.clientName || c.company, c.companyId);
 
         const totalContractValue = leads.reduce((sum, l) => {
           const val = parseFloat(String(l.estimatedBudget || '').replace(/[^0-9.]/g, '')) || 0;
@@ -73,8 +76,8 @@ export class ClientService {
       throw new Error(`Client with ID ${id} not found.`);
     }
 
-    const leads = await this.clientRepo.findLeadsByClientId(client.id, client.clientName || client.company);
-    const projects = await this.clientRepo.findProjectsByClientId(client.id, client.clientName || client.company);
+    const leads = await this.clientRepo.findLeadsByClientId(client.id, client.clientName || client.company, client.companyId);
+    const projects = await this.clientRepo.findProjectsByClientId(client.id, client.clientName || client.company, client.companyId);
 
     const totalContractValue = leads.reduce((sum, l) => {
       const val = parseFloat(String(l.estimatedBudget || '').replace(/[^0-9.]/g, '')) || 0;
@@ -569,7 +572,7 @@ export class ClientService {
     if (!client) {
       throw new Error(`Client with ID ${id} not found.`);
     }
-    return await this.clientRepo.findLeadsByClientId(client.id, client.clientName || client.company);
+    return await this.clientRepo.findLeadsByClientId(client.id, client.clientName || client.company, client.companyId);
   }
 
   async getClientProjects(id: string) {
@@ -577,6 +580,6 @@ export class ClientService {
     if (!client) {
       throw new Error(`Client with ID ${id} not found.`);
     }
-    return await this.clientRepo.findProjectsByClientId(client.id, client.clientName || client.company);
+    return await this.clientRepo.findProjectsByClientId(client.id, client.clientName || client.company, client.companyId);
   }
 }
