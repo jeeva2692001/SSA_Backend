@@ -19,7 +19,7 @@ export class MilestoneRepository {
     if (companyId) {
       return await this.repo()
         .createQueryBuilder('m')
-        .where('m.companyId = :cId OR m.companyId IS NULL', { cId: companyId })
+        .where('m.companyId = :cId', { cId: companyId })
         .orderBy('m.orderIndex', 'ASC')
         .addOrderBy('m.createdAt', 'ASC')
         .getMany();

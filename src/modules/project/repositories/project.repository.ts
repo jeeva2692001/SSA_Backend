@@ -115,20 +115,14 @@ export class ProjectRepository {
 
   async findProjectById(id: string, companyId?: string): Promise<ProjectModel | null> {
     if (companyId) {
-      const qb = this.projectRepo().createQueryBuilder('project')
-        .where('project.id = :id', { id })
-        .andWhere('(project.companyId = :companyId OR project.companyId IS NULL)', { companyId });
-      return await qb.getOne();
+      return await this.projectRepo().findOne({ where: { id, companyId } });
     }
     return await this.projectRepo().findOne({ where: { id } });
   }
 
   async findProjectByCode(projectCode: string, companyId?: string): Promise<ProjectModel | null> {
     if (companyId) {
-      const qb = this.projectRepo().createQueryBuilder('project')
-        .where('project.projectCode = :projectCode', { projectCode })
-        .andWhere('(project.companyId = :companyId OR project.companyId IS NULL)', { companyId });
-      return await qb.getOne();
+      return await this.projectRepo().findOne({ where: { projectCode, companyId } });
     }
     return await this.projectRepo().findOne({ where: { projectCode } });
   }

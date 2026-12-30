@@ -9,6 +9,14 @@ const opportunityService = new OpportunityService();
 const clientRepo = new ClientRepository();
 const rbacService = new RbacService();
 
+function isCompanyAllowedForOpp(user: any, opp: any): boolean {
+  const role = (user?.role || '').trim();
+  if (role === 'Super Admin' || role === 'Super Administrator') return true;
+  const userComp = String(user?.companyId || '').trim();
+  const oppComp = String(opp?.companyId || '').trim();
+  return Boolean(userComp && oppComp && userComp === oppComp);
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   return await authMiddleware(req, async (user: any) => {
     try {
@@ -19,6 +27,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       const opp = await opportunityService.getById(id);
       if (!opp) {
         return NextResponse.json({ success: false, message: 'Opportunity not found' }, { status: 404 });
+      }
+      if (!isCompanyAllowedForOpp(user, opp)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Cannot view another company\'s opportunity.' }, { status: 403 });
       }
       return NextResponse.json({ success: true, data: opp }, { status: 200 });
     } catch (error: any) {
@@ -34,8 +45,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       if (denied) return denied;
 
       const { id } = await params;
+      const existing = await opportunityService.getById(id);
+      if (existing && !isCompanyAllowedForOpp(user, existing)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Cannot modify another company\'s opportunity.' }, { status: 403 });
+      }
       if (!isManagementRole(user?.role)) {
-        const existing = await opportunityService.getById(id);
         if (existing && String((existing as any).assignedEmployeeId || '') !== String(user?.userId || user?.id || '')) {
           return NextResponse.json(
             { success: false, message: 'Forbidden: Employees cannot edit or overwrite Admin-managed opportunities.' },
@@ -80,8 +94,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       if (denied) return denied;
 
       const { id } = await params;
+      const existing = await opportunityService.getById(id);
+      if (existing && !isCompanyAllowedForOpp(user, existing)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Cannot modify another company\'s opportunity.' }, { status: 403 });
+      }
       if (!isManagementRole(user?.role)) {
-        const existing = await opportunityService.getById(id);
         if (existing && String((existing as any).assignedEmployeeId || '') !== String(user?.userId || user?.id || '')) {
           return NextResponse.json(
             { success: false, message: 'Forbidden: Employees cannot modify Admin-managed opportunity stages.' },
@@ -136,6 +153,10 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       if (denied) return denied;
 
       const { id } = await params;
+      const existing = await opportunityService.getById(id);
+      if (existing && !isCompanyAllowedForOpp(user, existing)) {
+        return NextResponse.json({ success: false, message: 'Access Denied: Cannot delete another company\'s opportunity.' }, { status: 403 });
+      }
       const success = await opportunityService.delete(id);
       return NextResponse.json({ success }, { status: 200 });
     } catch (error: any) {

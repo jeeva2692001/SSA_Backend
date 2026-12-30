@@ -47,6 +47,21 @@ export class InvoiceModel {
   @Column({ type: 'varchar', nullable: true })
   paymentDate?: string; // YYYY-MM-DD
 
+  @Column({ type: 'varchar', nullable: true })
+  milestoneId?: string;
+
+  @Column({ type: 'varchar', nullable: true })
+  milestoneTitle?: string;
+
+  @Column({ type: 'varchar', nullable: true })
+  paymentTerms?: string;
+
+  @Column({ type: 'varchar', nullable: true })
+  lastPaymentMethod?: string;
+
+  @Column({ type: 'varchar', nullable: true })
+  lastPaymentReference?: string;
+
   @Column({ type: 'text', nullable: true })
   notes?: string;
 
