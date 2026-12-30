@@ -568,29 +568,11 @@ async function main() {
     // Seed templates, fields, and deliverables
     await seedLeadTemplates(ds);
 
-    // Seed Initial Clients
-    const clientRepo = ds.getRepository(ClientModel);
-    const clientCount = await clientRepo.count();
-    if (clientCount === 0) {
-      console.log('[Seed] Seeding initial clients...');
-      const defaultClients = [
-        { clientCode: 'CL-2026-001', clientName: 'Gokul Ramakrishnan', company: 'GR Prestige Projects', mobile: '9962012001', email: 'gokul@grprestige.in', address: '14/2 GST Road, Guindy', city: 'Chennai', state: 'Tamil Nadu', country: 'India', clientType: 'Corporate', status: 'Active', companyId: 'CMP-2026-001' },
-        { clientCode: 'CL-2026-002', clientName: 'Dr. Archana Sen', company: 'Fortis Health City Hub', mobile: '9840066881', email: 'asen@fortis.com', address: 'Plot 45 Bannerghatta Main Road', city: 'Bangalore', state: 'Karnataka', country: 'India', clientType: 'Institutional', status: 'Active', companyId: 'CMP-2026-001' },
-        { clientCode: 'CL-2026-003', clientName: 'Kapil Aggarwal', company: 'Nexus Warehousing', mobile: '9500088220', email: 'kapil@nexuswarehouses.com', address: 'Sector 18 Cyber City', city: 'Gurugram', state: 'Haryana', country: 'India', clientType: 'Commercial', status: 'Active', companyId: 'CMP-2026-001' },
-        { clientCode: 'CL-2026-004', clientName: 'Farhan Akhtar', company: 'Zoya Creative Studios', mobile: '9884099882', email: 'farhan@zoyacreative.com', address: '88 Bandra Reclamation', city: 'Mumbai', state: 'Maharashtra', country: 'India', clientType: 'Corporate', status: 'Active', companyId: 'CMP-2026-001' },
-      ];
-      for (const c of defaultClients) {
-        const entity = clientRepo.create(c);
-        await clientRepo.save(entity);
-      }
-      console.log('[Seed] Seeded initial clients successfully.');
-    }
-
-    // Seed Initial Employees from Organisational Hierarchy if table is empty
+    // Seed Sundram Architects Employees from Organisational Hierarchy if table is empty
     const employeeRepo = ds.getRepository(EmployeeModel);
     const employeeCount = await employeeRepo.count();
     if (employeeCount === 0) {
-      console.log('[Seed] Seeding initial employees from Organisational Hierarchy...');
+      console.log('[Seed] Seeding employees from Organisational Hierarchy...');
       const defaultEmployees = [
         // Architectural Design
         { employeeId: 'EMP-001', name: 'Bhuvanasundar', email: 'bhuvanasundar@sundramarchitects.com', phone: '9840011001', department: 'Architectural Design', designation: 'Principle Architect', manager: 'None', joiningDate: '01-04-2012', status: 'Active', companyId: 'COM-001' },
@@ -628,7 +610,7 @@ async function main() {
         const entity = employeeRepo.create(emp);
         await employeeRepo.save(entity);
       }
-      console.log('[Seed] Seeded initial employees successfully.');
+      console.log('[Seed] Seeded employees successfully.');
     }
 
     // Seed Disciplines & Drawing Types Master
@@ -648,30 +630,6 @@ async function main() {
     const departmentService = new DepartmentService();
     await departmentService.ensureSeeded();
     console.log('[DB-Init] Seeding Departments complete.');
-
-    // Seed Invoices & Billing
-    const { InvoiceService } = require('../../modules/billing/services/invoice.service');
-    const invoiceService = new InvoiceService();
-    await invoiceService.ensureSeeded();
-    console.log('[DB-Init] Seeding Invoices complete.');
-
-    // Seed Opportunities (Deals Pipeline)
-    const { OpportunityService } = require('../../modules/lead/services/opportunity.service');
-    const oppService = new OpportunityService();
-    await oppService.ensureSeeded();
-    console.log('[DB-Init] Seeding Opportunities complete.');
-
-    // Seed Tasks Management
-    const { TaskService } = require('../../modules/task/services/task.service');
-    const taskService = new TaskService();
-    await taskService.ensureSeeded();
-    console.log('[DB-Init] Seeding Tasks complete.');
-
-    // Seed Store & Inventory (Assets & Materials)
-    const { InventoryService } = require('../../modules/inventory/services/inventory.service');
-    const inventoryService = new InventoryService();
-    await inventoryService.ensureSeeded();
-    console.log('[DB-Init] Seeding Store & Inventory complete.');
 
     console.log('[DB-Init] Database initialization complete.');
     

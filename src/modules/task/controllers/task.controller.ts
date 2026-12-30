@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { TaskService } from '../services/task.service';
 import { RbacService } from '../../rbac/services/rbac.service';
+import { DepartmentRepository } from '../../company/repositories/department.repository';
 
 const MANAGEMENT_ROLES = [
   'Super Admin',
@@ -14,6 +15,11 @@ const MANAGEMENT_ROLES = [
 
 function isManagementRole(role?: string): boolean {
   return MANAGEMENT_ROLES.includes((role || '').trim());
+}
+
+function isLeadOrManagementRole(role?: string): boolean {
+  const clean = (role || '').trim();
+  return isManagementRole(clean) || /lead|principal|chief/i.test(clean);
 }
 
 function isTaskAssignedToUser(task: any, user: any): boolean {
@@ -30,10 +36,29 @@ function isTaskAssignedToUser(task: any, user: any): boolean {
 export class TaskController {
   private taskService: TaskService;
   private rbacService: RbacService;
+  private departmentRepository: DepartmentRepository;
 
   constructor() {
     this.taskService = new TaskService();
     this.rbacService = new RbacService();
+    this.departmentRepository = new DepartmentRepository();
+  }
+
+  private async isUserDepartmentHead(user: any): Promise<boolean> {
+    try {
+      const userName = (user?.name || '').trim().toLowerCase();
+      if (!userName) return false;
+      const depts = await this.departmentRepository.findAll(user?.companyId || undefined);
+      return depts.some((d: any) =>
+        String(d.head || '')
+          .split(/[/,&]+/)
+          .map((h: string) => h.trim().toLowerCase())
+          .filter(Boolean)
+          .includes(userName)
+      );
+    } catch {
+      return false;
+    }
   }
 
   async getAllTasks(req: NextRequest, user: any) {
@@ -55,6 +80,8 @@ export class TaskController {
 
       const branchId = user?.role === 'Branch' ? (user?.branchId || undefined) : (searchParams.get('branchId') || undefined);
       const isMgmt = isManagementRole(user?.role);
+      const isDeptHead = await this.isUserDepartmentHead(user);
+      const canViewAll = isMgmt || isDeptHead;
 
       const tasks = await this.taskService.getAllTasks(
         {
@@ -67,8 +94,8 @@ export class TaskController {
           projectCode,
           priority,
           status,
-          assignedToId: isMgmt ? assignedToId : undefined,
-          ownerScope: isMgmt ? undefined : { employeeId: user?.employeeId, name: user?.name }
+          assignedToId: canViewAll ? assignedToId : undefined,
+          ownerScope: canViewAll ? undefined : { employeeId: user?.employeeId, name: user?.name }
         }
       );
 
@@ -155,8 +182,10 @@ export class TaskController {
 
   async updateTask(req: NextRequest, id: string, user: any) {
     try {
+      const isDeptHead = await this.isUserDepartmentHead(user);
+      const isLeadOrMgmt = isLeadOrManagementRole(user?.role) || isDeptHead;
       const canUpdate = await this.rbacService.checkUserPermission(user, 'Update');
-      if (!canUpdate) {
+      if (!canUpdate && !isDeptHead) {
         return NextResponse.json(
           { success: false, message: `Access Denied: Your role (${user?.role}) does not have permission to modify tasks.` },
           { status: 403 }
@@ -172,7 +201,7 @@ export class TaskController {
         if (user.companyId && existing.companyId && String(existing.companyId) !== String(user.companyId)) {
           return NextResponse.json({ success: false, message: 'Access Denied.' }, { status: 403 });
         }
-        if (!isManagementRole(user.role) && !isTaskAssignedToUser(existing, user)) {
+        if (!isManagementRole(user.role) && !isDeptHead && !isTaskAssignedToUser(existing, user)) {
           return NextResponse.json(
             { success: false, message: 'Access Denied: You cannot modify tasks assigned to other employees.' },
             { status: 403 }
@@ -181,6 +210,17 @@ export class TaskController {
       }
 
       const body = await req.json();
+      if (
+        body.status &&
+        body.status !== existing.status &&
+        (body.status === 'Done' || existing.status === 'Done') &&
+        !isLeadOrMgmt
+      ) {
+        return NextResponse.json(
+          { success: false, message: 'Access Denied: Only Department Heads, Project Leads, or Management can move tasks to or from Completed.' },
+          { status: 403 }
+        );
+      }
       if (!isManagementRole(user?.role)) {
         delete body.assignedTo;
         delete body.assignedToId;
