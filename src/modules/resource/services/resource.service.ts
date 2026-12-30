@@ -261,6 +261,78 @@ export class ResourceService {
   // RESOURCE ALLOCATION OPERATIONS
   // ==========================================
 
+  private async findConflictingAllocation(
+    candidate: {
+      companyId: string;
+      resourceType: ResourceAllocationModel['resourceType'];
+      resourceId?: string;
+      resourceName?: string;
+      projectId?: string;
+      projectCode?: string;
+      projectName?: string;
+    },
+    excludeId?: string
+  ): Promise<ResourceAllocationModel | null> {
+    const existingAllocations = await this.allocRepo.findAll({
+      companyId: candidate.companyId,
+      resourceType: candidate.resourceType
+    });
+
+    const candidateResId = (candidate.resourceId || '').trim().toLowerCase();
+    const candidateResName = (candidate.resourceName || '').trim().toLowerCase();
+    const candidateProjId = (candidate.projectId || '').trim().toLowerCase();
+    const candidateProjCode = (candidate.projectCode || '').trim().toLowerCase();
+    const candidateProjName = (candidate.projectName || '').trim().toLowerCase();
+
+    const resourceIdCandidates = new Set<string>();
+    if (candidateResId) resourceIdCandidates.add(candidateResId);
+
+    // For equipment, match by both UUID and equipmentCode
+    if (candidate.resourceType === 'Equipment' && candidate.resourceId?.trim()) {
+      const equipment = await this.equipmentRepo.findByIdOrCode(candidate.resourceId.trim());
+      if (equipment) {
+        if (equipment.id) resourceIdCandidates.add(equipment.id.trim().toLowerCase());
+        if (equipment.equipmentCode) resourceIdCandidates.add(equipment.equipmentCode.trim().toLowerCase());
+      }
+    }
+
+    for (const existing of existingAllocations) {
+      if (excludeId && existing.id === excludeId) continue;
+      if (existing.status === 'Completed') continue;
+
+      const existingResId = (existing.resourceId || '').trim().toLowerCase();
+      const existingResName = (existing.resourceName || '').trim().toLowerCase();
+
+      const sameResource =
+        resourceIdCandidates.size > 0 && existingResId
+          ? resourceIdCandidates.has(existingResId)
+          : Boolean(candidateResName && existingResName && candidateResName === existingResName);
+
+      if (!sameResource) continue;
+
+      // Equipment can only have one active/planned allocation at a time
+      if (candidate.resourceType === 'Equipment') {
+        return existing;
+      }
+
+      // Human resources can be split across different projects, but not duplicated on the same project
+      const existingProjId = (existing.projectId || '').trim().toLowerCase();
+      const existingProjCode = (existing.projectCode || '').trim().toLowerCase();
+      const existingProjName = (existing.projectName || '').trim().toLowerCase();
+
+      const sameProject =
+        Boolean(candidateProjId && existingProjId && candidateProjId === existingProjId) ||
+        Boolean(candidateProjCode && existingProjCode && candidateProjCode === existingProjCode) ||
+        Boolean(candidateProjName && existingProjName && candidateProjName === existingProjName);
+
+      if (sameProject) {
+        return existing;
+      }
+    }
+
+    return null;
+  }
+
   async getAllAllocations(
     context: { companyId?: string; branchId?: string | null; role?: string },
     options: {
@@ -306,6 +378,32 @@ export class ResourceService {
     }
 
     const companyId = context.companyId || 'COM-001';
+    const resourceType = data.resourceType || 'Human';
+    const targetStatus = data.status || 'Active';
+
+    if (targetStatus !== 'Completed') {
+      const conflict = await this.findConflictingAllocation({
+        companyId,
+        resourceType,
+        resourceId: data.resourceId,
+        resourceName: data.resourceName,
+        projectId: data.projectId,
+        projectCode: data.projectCode,
+        projectName: data.projectName
+      });
+
+      if (conflict) {
+        if (resourceType === 'Equipment') {
+          throw new Error(
+            `"${data.resourceName.trim()}" is already allocated to "${conflict.projectName}" (${conflict.allocationCode}). Remove or complete the existing allocation before reassigning.`
+          );
+        }
+        throw new Error(
+          `"${data.resourceName.trim()}" is already allocated to "${conflict.projectName}" (${conflict.allocationCode}). Duplicate allocations are not allowed.`
+        );
+      }
+    }
+
     let allocationCode = data.allocationCode?.trim();
     if (!allocationCode) {
       allocationCode = await this.allocRepo.getNextAllocationCode(companyId);
@@ -325,12 +423,12 @@ export class ResourceService {
       weeklyHours: Number(data.weeklyHours) || 40,
       budgetAllocation: Number(data.budgetAllocation) || 0,
       costRate: Number(data.costRate) || 0,
-      status: data.status || 'Active',
+      status: targetStatus,
       createdBy: context.userId
     });
 
     // If allocating equipment, auto-sync equipment status to 'In Use'
-    if (data.resourceType === 'Equipment' && data.resourceId) {
+    if (resourceType === 'Equipment' && data.resourceId) {
       try {
         await this.equipmentRepo.update(data.resourceId, {
           status: 'In Use',
@@ -349,7 +447,7 @@ export class ResourceService {
   async updateAllocation(
     idOrCode: string,
     data: Partial<ResourceAllocationModel>,
-    _context: { companyId?: string }
+    context: { companyId?: string }
   ): Promise<ResourceAllocationModel | null> {
     const existing = await this.allocRepo.findByIdOrCode(idOrCode);
     if (!existing) return null;
@@ -357,6 +455,36 @@ export class ResourceService {
     const effectiveEnd = data.endDate ?? existing.endDate;
     if (effectiveStart && effectiveEnd && effectiveEnd.trim() < effectiveStart.trim()) {
       throw new Error('End Date cannot precede Start Date.');
+    }
+
+    const effectiveStatus = data.status ?? existing.status;
+    const effectiveResourceType = data.resourceType ?? existing.resourceType;
+    const effectiveResourceName = data.resourceName ?? existing.resourceName;
+
+    if (effectiveStatus !== 'Completed') {
+      const conflict = await this.findConflictingAllocation(
+        {
+          companyId: existing.companyId || context.companyId || 'COM-001',
+          resourceType: effectiveResourceType,
+          resourceId: data.resourceId ?? existing.resourceId,
+          resourceName: effectiveResourceName,
+          projectId: data.projectId ?? existing.projectId,
+          projectCode: data.projectCode ?? existing.projectCode,
+          projectName: data.projectName ?? existing.projectName
+        },
+        existing.id
+      );
+
+      if (conflict) {
+        if (effectiveResourceType === 'Equipment') {
+          throw new Error(
+            `"${effectiveResourceName}" is already allocated to "${conflict.projectName}" (${conflict.allocationCode}). Remove or complete the existing allocation before reassigning.`
+          );
+        }
+        throw new Error(
+          `"${effectiveResourceName}" is already allocated to "${conflict.projectName}" (${conflict.allocationCode}). Duplicate allocations are not allowed.`
+        );
+      }
     }
 
     const updated = await this.allocRepo.update(idOrCode, data);
