@@ -1,8 +1,28 @@
 import { InvoiceRepository } from '../repositories/invoice.repository';
 import { InvoiceModel } from '../models/invoice.model';
+import { PaymentTransactionModel } from '../models/payment-transaction.model';
 import { getDataSource } from '../../../shared/config/data-source';
 import { ProjectModel } from '../../project/models/project.model';
 import { ClientModel } from '../../client/models/client.model';
+
+export type PaymentStatus = 'Draft' | 'Pending' | 'Partially Paid' | 'Paid' | 'Overdue';
+
+export interface RecordPaymentInput {
+  amount: number;
+  paymentDate?: string;
+  paymentMethod?: string;
+  referenceNumber?: string;
+  notes?: string;
+  recordedBy?: string;
+}
+
+const roundMoney = (val: any): number => {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+};
+
+const todayIso = (): string => new Date().toISOString().split('T')[0];
 
 export class InvoiceService {
   private invoiceRepo: InvoiceRepository;
@@ -11,32 +31,306 @@ export class InvoiceService {
     this.invoiceRepo = new InvoiceRepository();
   }
 
-  async getAllInvoices(companyId?: string, branchId?: string | null): Promise<InvoiceModel[]> {
-    return await this.invoiceRepo.findAll(companyId, branchId);
-  }
+  public computePaymentStatus(
+    billingAmount: number,
+    collectionAmount: number,
+    dueDate?: string | null,
+    requestedStatus?: string | null
+  ): PaymentStatus {
+    const billing = roundMoney(billingAmount);
+    const collected = roundMoney(collectionAmount);
 
-  async getInvoiceById(id: string): Promise<InvoiceModel | null> {
-    return await this.invoiceRepo.findById(id);
-  }
-
-  async createInvoice(data: Partial<InvoiceModel>): Promise<InvoiceModel> {
-    if (!data.invoiceNumber) {
-      const count = await this.invoiceRepo.count(data.companyId);
-      const year = new Date().getFullYear();
-      data.invoiceNumber = `INV-${year}-${String(count + 1).padStart(3, '0')}`;
+    if (billing < 0) {
+      throw new Error('Amount to be collected cannot be negative.');
     }
-    return await this.invoiceRepo.create(data);
+    if (collected < 0) {
+      throw new Error('Amount received cannot be negative.');
+    }
+    if (billing > 0 && collected > billing) {
+      throw new Error('Amount received cannot exceed the total amount to be collected.');
+    }
+
+    if (requestedStatus === 'Draft' && collected === 0) {
+      return 'Draft';
+    }
+    if (billing > 0 && collected >= billing) {
+      return 'Paid';
+    }
+    if (collected > 0 && collected < billing) {
+      return 'Partially Paid';
+    }
+
+    const cleanDue = (dueDate || '').trim();
+    if (cleanDue && cleanDue < todayIso() && billing > 0) {
+      return 'Overdue';
+    }
+    return 'Pending';
+  }
+
+  public enrichInvoice<T extends InvoiceModel>(inv: T): T & {
+    pendingAmount: number;
+    collectionPercent: number;
+    isOverdue: boolean;
+  } {
+    const billing = roundMoney(inv.billingAmount);
+    const collected = roundMoney(inv.collectionAmount);
+    const pendingAmount = Math.max(0, roundMoney(billing - collected));
+    const collectionPercent = billing > 0 ? Math.min(100, Math.round((collected / billing) * 1000) / 10) : 0;
+    const isOverdue = Boolean(
+      inv.dueDate &&
+      inv.dueDate < todayIso() &&
+      pendingAmount > 0 &&
+      inv.status !== 'Draft'
+    );
+    return {
+      ...inv,
+      billingAmount: billing,
+      collectionAmount: collected,
+      pendingAmount,
+      collectionPercent,
+      isOverdue,
+    };
+  }
+
+  private async generateNextInvoiceNumber(companyId?: string): Promise<string> {
+    const year = new Date().getFullYear();
+    const baseCount = await this.invoiceRepo.count(companyId);
+    let seq = baseCount + 1;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = `INV-${year}-${String(seq + attempt).padStart(3, '0')}`;
+      const exists = await this.invoiceRepo.findByInvoiceNumber(candidate);
+      if (!exists) return candidate;
+    }
+    return `INV-${year}-${Date.now().toString().slice(-5)}`;
+  }
+
+  async getAllInvoices(companyId?: string, branchId?: string | null): Promise<InvoiceModel[]> {
+    const invoices = await this.invoiceRepo.findAll(companyId, branchId);
+    const today = todayIso();
+
+    // Auto-transition any unpaid 'Pending' invoice past its due date to 'Overdue'
+    for (const inv of invoices) {
+      const billing = roundMoney(inv.billingAmount);
+      const collected = roundMoney(inv.collectionAmount);
+      if (
+        inv.status === 'Pending' &&
+        billing > 0 &&
+        collected === 0 &&
+        inv.dueDate &&
+        inv.dueDate < today
+      ) {
+        inv.status = 'Overdue';
+        try {
+          await this.invoiceRepo.save(inv);
+        } catch {
+          // Non-fatal sync if concurrent write occurs
+        }
+      }
+    }
+
+    return invoices.map(inv => this.enrichInvoice(inv));
+  }
+
+  async getInvoiceById(id: string): Promise<(InvoiceModel & { transactions?: PaymentTransactionModel[] }) | null> {
+    const inv = await this.invoiceRepo.findById(id);
+    if (!inv) return null;
+    const computedStatus = this.computePaymentStatus(inv.billingAmount, inv.collectionAmount, inv.dueDate, inv.status);
+    if (computedStatus !== inv.status) {
+      inv.status = computedStatus;
+      try {
+        await this.invoiceRepo.save(inv);
+      } catch {}
+    }
+    const transactions = await this.invoiceRepo.findTransactionsByInvoiceId(inv.id);
+    return {
+      ...this.enrichInvoice(inv),
+      transactions
+    };
+  }
+
+  async createInvoice(data: Partial<InvoiceModel>, recordedBy?: string): Promise<InvoiceModel> {
+    const title = (data.title || '').trim();
+    if (!title) {
+      throw new Error('Payment / Invoice title is required.');
+    }
+
+    const billingAmount = roundMoney(data.billingAmount);
+    const collectionAmount = roundMoney(data.collectionAmount);
+    if (billingAmount <= 0) {
+      throw new Error('Amount to be collected must be greater than zero.');
+    }
+
+    const status = this.computePaymentStatus(billingAmount, collectionAmount, data.dueDate, data.status);
+
+    let resolvedProjectName = data.projectName?.trim() || undefined;
+    let resolvedClientName = data.clientName?.trim() || undefined;
+    if ((data.projectId && !resolvedProjectName) || (data.clientId && !resolvedClientName)) {
+      try {
+        const ds = await getDataSource();
+        if (data.projectId && !resolvedProjectName) {
+          const prj = await ds.getRepository(ProjectModel).findOne({ where: { id: data.projectId } });
+          if (prj) resolvedProjectName = prj.projectName;
+        }
+        if (data.clientId && !resolvedClientName) {
+          const cli = await ds.getRepository(ClientModel).findOne({ where: { id: data.clientId } });
+          if (cli) resolvedClientName = cli.clientName || cli.company;
+        }
+      } catch {}
+    }
+
+    const invoiceNumber = (data.invoiceNumber || '').trim() || await this.generateNextInvoiceNumber(data.companyId);
+    const issueDate = (data.issueDate || '').trim() || todayIso();
+    const paymentDate = collectionAmount > 0 ? ((data.paymentDate || '').trim() || todayIso()) : (data.paymentDate || undefined);
+
+    const created = await this.invoiceRepo.create({
+      ...data,
+      title,
+      invoiceNumber,
+      projectName: resolvedProjectName,
+      clientName: resolvedClientName,
+      billingAmount,
+      collectionAmount,
+      status,
+      issueDate,
+      paymentDate,
+    });
+
+    if (collectionAmount > 0) {
+      await this.invoiceRepo.createTransaction({
+        invoiceId: created.id,
+        invoiceNumber: created.invoiceNumber,
+        projectId: created.projectId,
+        projectName: created.projectName,
+        clientId: created.clientId,
+        clientName: created.clientName,
+        companyId: created.companyId,
+        branchId: created.branchId,
+        amount: collectionAmount,
+        paymentDate: paymentDate || todayIso(),
+        paymentMethod: data.lastPaymentMethod || 'Bank Transfer',
+        referenceNumber: data.lastPaymentReference || undefined,
+        recordedBy,
+        notes: 'Initial collection recorded at invoice creation'
+      });
+    }
+
+    return this.enrichInvoice(created);
   }
 
   async updateInvoice(id: string, data: Partial<InvoiceModel>): Promise<InvoiceModel | null> {
     const existing = await this.invoiceRepo.findById(id);
     if (!existing) return null;
-    Object.assign(existing, data);
-    return await this.invoiceRepo.save(existing);
+
+    if (data.title !== undefined && !String(data.title || '').trim()) {
+      throw new Error('Payment / Invoice title cannot be empty.');
+    }
+
+    const nextBilling = data.billingAmount !== undefined ? roundMoney(data.billingAmount) : roundMoney(existing.billingAmount);
+    const nextCollection = data.collectionAmount !== undefined ? roundMoney(data.collectionAmount) : roundMoney(existing.collectionAmount);
+    if (nextBilling <= 0) {
+      throw new Error('Amount to be collected must be greater than zero.');
+    }
+
+    const nextDueDate = data.dueDate !== undefined ? data.dueDate : existing.dueDate;
+    const requestedStatus = data.status !== undefined ? data.status : existing.status;
+    const computedStatus = this.computePaymentStatus(nextBilling, nextCollection, nextDueDate, requestedStatus);
+
+    const allowedUpdates: Partial<InvoiceModel> = {};
+    if (data.title !== undefined) allowedUpdates.title = data.title.trim();
+    if (data.projectId !== undefined) allowedUpdates.projectId = data.projectId;
+    if (data.projectName !== undefined) allowedUpdates.projectName = data.projectName;
+    if (data.clientId !== undefined) allowedUpdates.clientId = data.clientId;
+    if (data.clientName !== undefined) allowedUpdates.clientName = data.clientName;
+    if (data.milestoneId !== undefined) allowedUpdates.milestoneId = data.milestoneId;
+    if (data.milestoneTitle !== undefined) allowedUpdates.milestoneTitle = data.milestoneTitle;
+    if (data.issueDate !== undefined) allowedUpdates.issueDate = data.issueDate;
+    if (data.dueDate !== undefined) allowedUpdates.dueDate = data.dueDate;
+    if (data.paymentDate !== undefined) allowedUpdates.paymentDate = data.paymentDate;
+    if (data.paymentTerms !== undefined) allowedUpdates.paymentTerms = data.paymentTerms;
+    if (data.lastPaymentMethod !== undefined) allowedUpdates.lastPaymentMethod = data.lastPaymentMethod;
+    if (data.lastPaymentReference !== undefined) allowedUpdates.lastPaymentReference = data.lastPaymentReference;
+    if (data.notes !== undefined) allowedUpdates.notes = data.notes;
+
+    Object.assign(existing, allowedUpdates, {
+      billingAmount: nextBilling,
+      collectionAmount: nextCollection,
+      status: computedStatus,
+    });
+
+    if (computedStatus === 'Paid' && !existing.paymentDate) {
+      existing.paymentDate = todayIso();
+    }
+
+    const saved = await this.invoiceRepo.save(existing);
+    return this.enrichInvoice(saved);
+  }
+
+  async recordPayment(invoiceId: string, input: RecordPaymentInput): Promise<{
+    invoice: InvoiceModel;
+    transaction: PaymentTransactionModel;
+  } | null> {
+    const existing = await this.invoiceRepo.findById(invoiceId);
+    if (!existing) return null;
+
+    const amount = roundMoney(input.amount);
+    if (amount <= 0) {
+      throw new Error('Received payment amount must be greater than zero.');
+    }
+
+    const billing = roundMoney(existing.billingAmount);
+    const currentCollected = roundMoney(existing.collectionAmount);
+    const remaining = Math.max(0, roundMoney(billing - currentCollected));
+
+    if (remaining <= 0) {
+      throw new Error('This invoice is already fully paid with no pending collection balance.');
+    }
+    if (amount > remaining) {
+      throw new Error(`Received amount (${amount}) exceeds the pending balance (${remaining}).`);
+    }
+
+    const payDate = (input.paymentDate || '').trim() || todayIso();
+    const payMethod = (input.paymentMethod || '').trim() || 'Bank Transfer';
+    const refNo = (input.referenceNumber || '').trim() || undefined;
+
+    const transaction = await this.invoiceRepo.createTransaction({
+      invoiceId: existing.id,
+      invoiceNumber: existing.invoiceNumber,
+      projectId: existing.projectId,
+      projectName: existing.projectName,
+      clientId: existing.clientId,
+      clientName: existing.clientName,
+      companyId: existing.companyId,
+      branchId: existing.branchId,
+      amount,
+      paymentDate: payDate,
+      paymentMethod: payMethod,
+      referenceNumber: refNo,
+      recordedBy: input.recordedBy,
+      notes: input.notes?.trim() || undefined
+    });
+
+    const newCollected = roundMoney(currentCollected + amount);
+    existing.collectionAmount = newCollected;
+    existing.paymentDate = payDate;
+    existing.lastPaymentMethod = payMethod;
+    existing.lastPaymentReference = refNo;
+    existing.status = this.computePaymentStatus(billing, newCollected, existing.dueDate, 'Pending');
+
+    const savedInvoice = await this.invoiceRepo.save(existing);
+    return {
+      invoice: this.enrichInvoice(savedInvoice),
+      transaction
+    };
+  }
+
+  async getAllTransactions(companyId?: string, branchId?: string | null): Promise<PaymentTransactionModel[]> {
+    return await this.invoiceRepo.findAllTransactions(companyId, branchId);
   }
 
   async deleteInvoice(id: string): Promise<boolean> {
-    return await this.invoiceRepo.delete(id);
+    const existing = await this.invoiceRepo.findById(id);
+    if (!existing) return false;
+    return await this.invoiceRepo.delete(existing.id);
   }
 
   async getRevenueAnalytics(companyId?: string, branchId?: string | null) {
@@ -70,12 +364,35 @@ export class InvoiceService {
 
     let totalBilling = 0;
     let totalCollection = 0;
+    let pendingCount = 0;
+    let partialCount = 0;
+    let overdueCount = 0;
+    let paidCount = 0;
+    let draftCount = 0;
+    let overdueAmount = 0;
+    let pendingCollectionAmount = 0;
 
     invoices.forEach(inv => {
-      const bAmt = Number(inv.billingAmount) || 0;
-      const cAmt = Number(inv.collectionAmount) || 0;
+      const bAmt = roundMoney(inv.billingAmount);
+      const cAmt = roundMoney(inv.collectionAmount);
+      const pendingAmt = Math.max(0, roundMoney(bAmt - cAmt));
       totalBilling += bAmt;
       totalCollection += cAmt;
+
+      if (inv.status === 'Paid') paidCount++;
+      else if (inv.status === 'Partially Paid') {
+        partialCount++;
+        pendingCollectionAmount += pendingAmt;
+      } else if (inv.status === 'Overdue') {
+        overdueCount++;
+        overdueAmount += pendingAmt;
+        pendingCollectionAmount += pendingAmt;
+      } else if (inv.status === 'Draft') {
+        draftCount++;
+      } else {
+        pendingCount++;
+        pendingCollectionAmount += pendingAmt;
+      }
 
       const dateStr = inv.issueDate || '';
       const parts = dateStr.split('-');
@@ -104,7 +421,7 @@ export class InvoiceService {
       return entry;
     });
 
-    const outstandingAmount = Math.max(0, totalBilling - totalCollection);
+    const outstandingAmount = Math.max(0, roundMoney(totalBilling - totalCollection));
     const collectionRate = totalBilling > 0 ? Math.round((totalCollection / totalBilling) * 1000) / 10 : 0;
 
     return {
@@ -113,7 +430,18 @@ export class InvoiceService {
         totalBilling,
         totalCollection,
         outstandingAmount,
-        collectionRate
+        collectionRate,
+        pendingCollectionAmount,
+        overdueAmount,
+        pendingCollectionCount: pendingCount + partialCount + overdueCount,
+        statusCounts: {
+          pending: pendingCount,
+          partiallyPaid: partialCount,
+          overdue: overdueCount,
+          paid: paidCount,
+          draft: draftCount,
+          total: invoices.length
+        }
       }
     };
   }

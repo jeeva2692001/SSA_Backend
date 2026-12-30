@@ -34,6 +34,7 @@ import {
 } from "../../modules/project";
 import { RolePermissionModel } from "../../modules/rbac/models/role-permission.model";
 import { InvoiceModel } from "../../modules/billing/models/invoice.model";
+import { PaymentTransactionModel } from "../../modules/billing/models/payment-transaction.model";
 import { OpportunityModel } from "../../modules/lead/models/opportunity.model";
 import {
   ClientBriefModel,
@@ -77,6 +78,7 @@ const entitiesList = [
   ProjectFileModel,
   RolePermissionModel,
   InvoiceModel,
+  PaymentTransactionModel,
   OpportunityModel,
   MilestoneModel,
   ClientBriefModel,

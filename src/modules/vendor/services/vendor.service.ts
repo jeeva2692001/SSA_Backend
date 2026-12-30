@@ -287,12 +287,10 @@ export class VendorService {
       }
     }
 
-    // Vendors created directly by Admin roles skip self-approval; employee/non-admin registrations require Admin approval (BUG-043)
-    const ADMIN_ROLES = ['Super Admin', 'Super Administrator', 'Company', 'Admin', 'Branch'];
-    const isAdminCreator = !!context.role && ADMIN_ROLES.includes(context.role.trim());
-    const initialStatus: VendorApprovalStatus = isAdminCreator ? 'Approved' : 'Pending Approval';
-    const approvedBy = isAdminCreator ? (context.name || context.userId || context.role || 'Admin') : undefined;
-    const approvedAt = isAdminCreator ? new Date() : undefined;
+    // All newly registered vendors and contractors start in Pending Approval for explicit review
+    const initialStatus: VendorApprovalStatus = 'Pending Approval';
+    const approvedBy = undefined;
+    const approvedAt = undefined;
     const ratingNum = typeof data.rating === 'number' ? data.rating : (parseFloat(String(data.rating || '4.0')) || 4.0);
 
     let attempts = 0;
