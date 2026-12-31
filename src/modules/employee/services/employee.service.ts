@@ -77,6 +77,12 @@ export class EmployeeService {
     this.taskRepository = new TaskRepository();
   }
 
+  private resolveUserRoleFromDesignation(designation?: string): string {
+    const validRoles = ['Manager', 'Designer', 'Checker', 'Project Manager', 'Admin'];
+    const clean = (designation || '').trim();
+    return validRoles.includes(clean) ? clean : 'Employee';
+  }
+
   private async syncDepartmentHead(departmentName: string, employeeName: string, companyId: string) {
     try {
       if (!departmentName || !employeeName) return;
@@ -186,11 +192,7 @@ export class EmployeeService {
       const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
 
       // Map designation to appropriate RBAC role if recognized, or default to Employee
-      let userRole = 'Employee';
-      const validRoles = ['Manager', 'Designer', 'Checker', 'Project Manager', 'Admin'];
-      if (validRoles.includes(savedEmployee.designation)) {
-        userRole = savedEmployee.designation;
-      }
+      const userRole = this.resolveUserRoleFromDesignation(savedEmployee.designation);
 
       const [userByEmail, userByEmpId, userByScopedEmpId, userByUsername, companyContactConflict, activeEmployeesWithEmail] = await Promise.all([
         this.userRepository.findByEmail(savedEmployee.email),
@@ -276,6 +278,9 @@ export class EmployeeService {
       throw new Error('Employee not found.');
     }
 
+    const previousEmail = employee.email;
+    const previousName = employee.name;
+
     if (employeeData.name) {
       const trimmedName = employeeData.name.trim();
       const existingName = await this.employeeRepository.findByNameAndCompanyId(trimmedName, companyId);
@@ -329,7 +334,38 @@ export class EmployeeService {
       }
     }
 
-    return await this.employeeRepository.createEmployee(employee);
+    const savedEmployee = await this.employeeRepository.createEmployee(employee);
+
+    // Keep linked `users` login account role/name/email in sync when employee is updated
+    try {
+      const nextRole = this.resolveUserRoleFromDesignation(savedEmployee.designation);
+      const candidates = await Promise.all([
+        previousEmail ? this.userRepository.findByEmail(previousEmail) : Promise.resolve(null),
+        savedEmployee.email ? this.userRepository.findByEmail(savedEmployee.email) : Promise.resolve(null),
+        this.userRepository.findByUserId(`${companyId}_${employeeId}`),
+        this.userRepository.findByUserId(employeeId),
+        previousName ? this.userRepository.findByUserId(previousName) : Promise.resolve(null),
+      ]);
+      const seenIds = new Set<number>();
+      for (const userRecord of candidates) {
+        if (!userRecord || seenIds.has(userRecord.id)) continue;
+        seenIds.add(userRecord.id);
+        if (['Super Admin', 'Super Administrator', 'Company'].includes(userRecord.role)) continue;
+        const emailMatches =
+          (previousEmail && userRecord.email?.toLowerCase() === previousEmail.toLowerCase()) ||
+          (savedEmployee.email && userRecord.email?.toLowerCase() === savedEmployee.email.toLowerCase());
+        if (!emailMatches) continue;
+
+        userRecord.role = nextRole;
+        userRecord.name = savedEmployee.name;
+        if (savedEmployee.email) userRecord.email = savedEmployee.email;
+        await this.userRepository.saveUser(userRecord);
+      }
+    } catch (syncErr: any) {
+      console.warn('Failed to sync user login role after employee update:', syncErr.message);
+    }
+
+    return savedEmployee;
   }
 
   async deleteEmployee(employeeId: string, companyId: string): Promise<boolean> {
@@ -337,6 +373,9 @@ export class EmployeeService {
     if (!employee || employee.companyId !== companyId) {
       throw new Error('Employee not found.');
     }
+
+    const previousEmail = employee.email;
+    const previousName = employee.name;
     const deleted = await this.employeeRepository.deleteByEmployeeId(employeeId, companyId);
     if (deleted) {
       try {
